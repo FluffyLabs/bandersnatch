@@ -495,9 +495,10 @@ export async function batchGenerateRingVrfForValidatorsAsync(
     );
   }
 
-  const ringKeysSnapshot = ringKeys.slice();
-  const secretSeedsSnapshot = secretSeedsData.slice();
-  const inputsSnapshot = inputsData.slice();
+  // Use `new Uint8Array(...)` rather than `.slice()` because Node.js `Buffer.prototype.slice()` returns a view.
+  const ringKeysSnapshot = new Uint8Array(ringKeys);
+  const secretSeedsSnapshot = new Uint8Array(secretSeedsData);
+  const inputsSnapshot = new Uint8Array(inputsData);
 
   await yieldToEventLoop(signal);
   if (signal?.aborted) {
@@ -596,8 +597,9 @@ export async function batchVerifyTicketsAsync(
     );
   }
 
-  const commitmentSnapshot = commitment.slice();
-  const ticketsSnapshot = ticketsData.slice();
+  // Use `new Uint8Array(...)` rather than `.slice()` because Node.js `Buffer.prototype.slice()` returns a view.
+  const commitmentSnapshot = new Uint8Array(commitment);
+  const ticketsSnapshot = new Uint8Array(ticketsData);
 
   await yieldToEventLoop(signal);
   if (signal?.aborted) {
