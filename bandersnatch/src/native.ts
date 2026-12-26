@@ -40,12 +40,30 @@ export interface NativeBinding {
     inputsData: Uint8Array,
     vrfInputDataLen: number
   ) => Uint8Array;
+  batchGenerateRingVrfForValidatorsAsync: (
+    ringKeys: Uint8Array,
+    proverKeyIndices: Uint8Array,
+    secretSeedsData: Uint8Array,
+    secretSeedDataLen: number,
+    inputsData: Uint8Array,
+    vrfInputDataLen: number,
+    maxThreads?: number,
+    signal?: AbortSignal
+  ) => Promise<Uint8Array>;
   batchVerifyTickets: (
     ringSize: number,
     commitment: Uint8Array,
     ticketsData: Uint8Array,
     vrfInputDataLen: number
   ) => Uint8Array;
+  batchVerifyTicketsAsync: (
+    ringSize: number,
+    commitment: Uint8Array,
+    ticketsData: Uint8Array,
+    vrfInputDataLen: number,
+    maxThreads?: number,
+    signal?: AbortSignal
+  ) => Promise<Uint8Array>;
 }
 
 const platformBindings: Record<string, Record<string, string>> = {

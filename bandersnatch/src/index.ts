@@ -40,6 +40,21 @@ async function loadWasmBinding(
   return wasmBindingModule;
 }
 
+export type BatchAsyncOptions = {
+  /**
+   * Maximum number of native worker threads to use for this operation.
+   * Defaults to the shared global Rayon thread pool. Ignored by the WASM fallback.
+   */
+  maxThreads?: number;
+  /**
+   * Optional AbortSignal to cancel the operation before start or between work units.
+   */
+  signal?: AbortSignal;
+};
+
+export type BatchGenerateRingVrfOptions = BatchAsyncOptions;
+export type BatchVerifyTicketsOptions = BatchAsyncOptions;
+
 export type BandersnatchApi = {
   isNativeBinding: () => boolean;
   ringCommitment: (keys: Uint8Array) => Uint8Array;
@@ -81,12 +96,28 @@ export type BandersnatchApi = {
     inputsData: Uint8Array,
     vrfInputDataLen: number
   ) => Uint8Array;
+  batchGenerateRingVrfForValidatorsAsync: (
+    ringKeys: Uint8Array,
+    proverKeyIndices: Uint32Array | readonly number[],
+    secretSeedsData: Uint8Array,
+    secretSeedDataLen: number,
+    inputsData: Uint8Array,
+    vrfInputDataLen: number,
+    options?: BatchGenerateRingVrfOptions
+  ) => Promise<Uint8Array>;
   batchVerifyTickets: (
     ringSize: number,
     commitment: Uint8Array,
     ticketsData: Uint8Array,
     vrfInputDataLen: number
   ) => Uint8Array;
+  batchVerifyTicketsAsync: (
+    ringSize: number,
+    commitment: Uint8Array,
+    ticketsData: Uint8Array,
+    vrfInputDataLen: number,
+    options?: BatchVerifyTicketsOptions
+  ) => Promise<Uint8Array>;
 };
 
 function createApi(): BandersnatchApi {
@@ -101,7 +132,9 @@ function createApi(): BandersnatchApi {
     generateRingVrf,
     batchGenerateRingVrf,
     batchGenerateRingVrfForValidators,
+    batchGenerateRingVrfForValidatorsAsync,
     batchVerifyTickets,
+    batchVerifyTicketsAsync,
   };
 }
 
@@ -331,6 +364,148 @@ export function batchGenerateRingVrfForValidators(
   );
 }
 
+function validateMaxThreads(maxThreads: number | undefined): number | undefined {
+  if (maxThreads === undefined) {
+    return undefined;
+  }
+  if (!Number.isInteger(maxThreads) || maxThreads < 1 || maxThreads > 0xffffffff) {
+    throw new RangeError(`Invalid maxThreads value: ${maxThreads}`);
+  }
+  return maxThreads;
+}
+
+function createAbortError(signal?: AbortSignal): unknown {
+  if (signal?.reason !== undefined) {
+    return signal.reason;
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+function yieldToEventLoop(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, 0);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function withBridgedAbortSignal<T>(
+  signal: AbortSignal | undefined,
+  invoke: (internalSignal?: AbortSignal) => Promise<T>
+): Promise<T> {
+  // Bridge through an ephemeral controller so napi-rs does not overwrite
+  // caller-owned `signal.onabort` or retain references in its AbortSignalStack.
+  let internalController: AbortController | undefined;
+  let onAbort: (() => void) | undefined;
+  if (signal) {
+    internalController = new AbortController();
+    onAbort = () => internalController!.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  try {
+    return await invoke(internalController?.signal);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    throw err;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+/**
+ * Asynchronously batch-generate ring VRF tickets for multiple validators.
+ *
+ * Uses the native multi-threaded N-API `AsyncTask` backend backed by a shared
+ * bounded Rayon thread pool (including intra-proof and `proverKey` parallelism)
+ * so the Node.js event loop is not blocked, and falls back to yielding once
+ * before invoking the WASM implementation in browsers or environments without
+ * native bindings.
+ *
+ * Output layout and error semantics match `batchGenerateRingVrfForValidators`:
+ * - Validator-major, then input-major: `validator_0/input_0`,
+ *   `validator_0/input_1`, ..., `validator_1/input_0`, ...
+ * - Each record is `status byte (0x00 = Ok, 0x01 = Error) || signature (784 bytes)`.
+ * - For each `Ok` record, the status byte, VRF output, and Pedersen proof
+ *   (`record[0..193]`) are deterministic, while the Plonk ring proof
+ *   (`record[193..785]`) uses fresh ZK hiding randomness on every call.
+ * - Malformed metadata (`secretSeedDataLen === 0`, misaligned
+ *   `secretSeedsData`, or mismatched validator/seed counts) resolves with `[0x01]`.
+ * - Empty validators or empty inputs (with `vrfInputDataLen > 0`) resolves with
+ *   an empty `Uint8Array`.
+ * - Out-of-range `proverKeyIndex`, `vrfInputDataLen === 0`, trailing partial
+ *   input chunk, or empty `ringKeys` resolves with per-record error entries
+ *   (`[0x01, 0x00 * 784]`).
+ *
+ * The returned Promise rejects when:
+ * - The binding has not been initialized (`Error`).
+ * - Any entry in `proverKeyIndices` is not a valid uint32 (`RangeError`).
+ * - `options.maxThreads` is not a positive uint32 integer (`RangeError`).
+ * - `options.signal` is aborted before start or mid-batch (rejects with
+ *   `signal.reason` when defined, else an `Error` with `name = "AbortError"`).
+ */
+export async function batchGenerateRingVrfForValidatorsAsync(
+  ringKeys: Uint8Array,
+  proverKeyIndices: Uint32Array | readonly number[],
+  secretSeedsData: Uint8Array,
+  secretSeedDataLen: number,
+  inputsData: Uint8Array,
+  vrfInputDataLen: number,
+  options?: BatchGenerateRingVrfOptions
+): Promise<Uint8Array> {
+  assertInitialized();
+  const maxThreads = validateMaxThreads(options?.maxThreads);
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
+  const proverKeyIndicesData = encodeProverKeyIndices(proverKeyIndices);
+  if (nativeBinding) {
+    return withBridgedAbortSignal(signal, (internalSignal) =>
+      nativeBinding!.batchGenerateRingVrfForValidatorsAsync(
+        ringKeys,
+        proverKeyIndicesData,
+        secretSeedsData,
+        secretSeedDataLen,
+        inputsData,
+        vrfInputDataLen,
+        maxThreads,
+        internalSignal
+      )
+    );
+  }
+
+  await yieldToEventLoop(signal);
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
+  return wasmBinding!.batch_generate_ring_vrf_for_validators(
+    ringKeys,
+    proverKeyIndicesData,
+    secretSeedsData,
+    secretSeedDataLen,
+    inputsData,
+    vrfInputDataLen
+  );
+}
+
 /**
  * Batch-verify ring VRF tickets against a single ring commitment.
  *
@@ -359,5 +534,60 @@ export function batchVerifyTickets(
   if (nativeBinding) {
     return nativeBinding.batchVerifyTickets(ringSize, commitment, ticketsData, vrfInputDataLen);
   }
+  return wasmBinding!.batch_verify_tickets(ringSize, commitment, ticketsData, vrfInputDataLen);
+}
+
+/**
+ * Asynchronously batch-verify ring VRF tickets against a single ring commitment.
+ *
+ * Uses the native multi-threaded N-API `AsyncTask` backend backed by the shared
+ * bounded Rayon thread pool (two-phase parallel `prepare` in bounded windows
+ * followed by parallel MSM verification) so the Node.js event loop is not
+ * blocked. Falls back to yielding once before invoking the WASM implementation
+ * in browsers or environments without native bindings.
+ *
+ * Output layout matches `batchVerifyTickets` byte-for-byte:
+ * - On success: `[0x00, entropyHash_0 (32B), entropyHash_1 (32B), ...]`.
+ * - On failure: `[0x01, 0x00 * (numTickets * 32)]` (all-or-nothing; hashes must
+ *   be ignored).
+ *
+ * The returned Promise rejects when:
+ * - The binding has not been initialized (`Error`).
+ * - `options.maxThreads` is not a positive uint32 integer (`RangeError`).
+ * - `options.signal` is aborted before start or mid-batch (rejects with
+ *   `signal.reason` when defined, else an `Error` with `name = "AbortError"`).
+ */
+export async function batchVerifyTicketsAsync(
+  ringSize: number,
+  commitment: Uint8Array,
+  ticketsData: Uint8Array,
+  vrfInputDataLen: number,
+  options?: BatchVerifyTicketsOptions
+): Promise<Uint8Array> {
+  assertInitialized();
+  const maxThreads = validateMaxThreads(options?.maxThreads);
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
+  if (nativeBinding) {
+    return withBridgedAbortSignal(signal, (internalSignal) =>
+      nativeBinding!.batchVerifyTicketsAsync(
+        ringSize,
+        commitment,
+        ticketsData,
+        vrfInputDataLen,
+        maxThreads,
+        internalSignal
+      )
+    );
+  }
+
+  await yieldToEventLoop(signal);
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
   return wasmBinding!.batch_verify_tickets(ringSize, commitment, ticketsData, vrfInputDataLen);
 }

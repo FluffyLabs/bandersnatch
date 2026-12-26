@@ -9,6 +9,7 @@ ark-vrf = { version = "0.2.2", features = [
     "bandersnatch",
     "ring",
 ] }
+rayon = { version = "1.12", optional = true }
 
 # Enable the browser backend for the getrandom version used by ark-vrf.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
@@ -19,3 +20,4 @@ hex = "0.4.3"
 
 [features]
 default = []
+parallel = ["ark-vrf/parallel", "dep:rayon"]

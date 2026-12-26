@@ -537,4 +537,519 @@ mod tests {
         assert_eq!(err.len(), 1 + num_inputs as usize * 32);
         assert!(err[1..].iter().all(|&b| b == 0));
     }
+
+    #[cfg(feature = "parallel")]
+    fn make_ffi_ring_inputs(
+        size: usize,
+        prover_indices: &[u32],
+        num_inputs: u32,
+        input_len: usize,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>, usize, Vec<u8>) {
+        let (seeds, _) = make_ring(size);
+        let mut ring_keys = Vec::new();
+        for seed in &seeds {
+            ring_keys.extend_from_slice(&derive_public_key_from_seed(seed).unwrap());
+        }
+
+        let mut prover_key_indices_data = Vec::new();
+        let mut secret_seeds_data = Vec::new();
+        let seed_len = seeds[0].len();
+        for &index in prover_indices {
+            prover_key_indices_data.extend_from_slice(&index.to_le_bytes());
+            let seed = &seeds[(index as usize) % seeds.len()];
+            secret_seeds_data.extend_from_slice(seed);
+        }
+
+        let mut inputs_data = Vec::new();
+        for attempt in 0..num_inputs {
+            inputs_data.extend_from_slice(&[0xCD; 32]);
+            inputs_data.extend_from_slice(&attempt.to_le_bytes());
+            if input_len > 36 {
+                inputs_data.resize(inputs_data.len() + input_len - 36, 0);
+            }
+        }
+
+        (
+            ring_keys,
+            prover_key_indices_data,
+            secret_seeds_data,
+            seed_len,
+            inputs_data,
+        )
+    }
+
+    #[cfg(feature = "parallel")]
+    fn assert_ring_vrf_batch_parity(
+        ring_keys: &[u8],
+        inputs_data: &[u8],
+        input_len: usize,
+        num_inputs: usize,
+        actual: &[u8],
+        expected: &[u8],
+    ) {
+        const RESULT_OK: u8 = 0;
+        const RESULT_ERR: u8 = 1;
+        const RECORD_SIZE: usize = 1 + RING_SIGNATURE_SIZE;
+        // status (1B) + VRF output (32B) + Pedersen proof (160B) are deterministic;
+        // the trailing Plonk ring proof (592B) includes fresh ZK hiding randomness per call.
+        const DETERMINISTIC_PREFIX_LEN: usize = 1 + 32 + 160;
+
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual.len() % RECORD_SIZE, 0);
+
+        let mut actual_verify = Vec::new();
+        let mut expected_verify = Vec::new();
+        let mut ok_count = 0usize;
+
+        for (record_idx, (actual_rec, expected_rec)) in actual
+            .as_chunks::<RECORD_SIZE>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<RECORD_SIZE>().0.iter())
+            .enumerate()
+        {
+            assert_eq!(
+                actual_rec[0], expected_rec[0],
+                "status mismatch at {record_idx}"
+            );
+            match actual_rec[0] {
+                RESULT_ERR => assert_eq!(
+                    actual_rec, expected_rec,
+                    "error record mismatch at {record_idx}"
+                ),
+                RESULT_OK => {
+                    assert_eq!(
+                        &actual_rec[..DETERMINISTIC_PREFIX_LEN],
+                        &expected_rec[..DETERMINISTIC_PREFIX_LEN],
+                        "deterministic prefix mismatch at {record_idx}"
+                    );
+                    let input_offset = (record_idx % num_inputs) * input_len;
+                    let vrf_input = &inputs_data[input_offset..input_offset + input_len];
+                    actual_verify.extend_from_slice(&actual_rec[1..]);
+                    actual_verify.extend_from_slice(vrf_input);
+                    expected_verify.extend_from_slice(&expected_rec[1..]);
+                    expected_verify.extend_from_slice(vrf_input);
+                    ok_count += 1;
+                }
+                other => panic!("unexpected status byte {other} at record {record_idx}"),
+            }
+        }
+
+        if ok_count > 0 {
+            let public_keys: Vec<_> = ring_keys.chunks(32).map(deserialize_public_key).collect();
+            let ring_size = RingSize::from_size(public_keys.len());
+            let commitment = compute_ring_commitment(&public_keys, ring_size).unwrap();
+            let actual_hashes =
+                crate::batch_verify_tickets_impl(ring_size, &commitment, &actual_verify, input_len)
+                    .expect("parallel proofs should batch-verify");
+            let expected_hashes = crate::batch_verify_tickets_impl(
+                ring_size,
+                &commitment,
+                &expected_verify,
+                input_len,
+            )
+            .expect("sync proofs should batch-verify");
+            assert_eq!(actual_hashes, expected_hashes);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_match_sync_for_parallel_multi_validator_batch_generation() {
+        let input_len = 36usize;
+        let indices: Vec<u32> = (0..6).collect();
+        let (ring_keys, prover_indices_bytes, secret_seeds_data, seed_len, inputs_data) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &indices, 2, input_len);
+
+        let expected = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys,
+            &prover_indices_bytes,
+            &secret_seeds_data,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+        );
+
+        for max_threads in [None, Some(1), Some(2), Some(12)] {
+            let actual = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &prover_indices_bytes,
+                &secret_seeds_data,
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                max_threads,
+                None,
+            )
+            .unwrap();
+            assert_ring_vrf_batch_parity(
+                &ring_keys,
+                &inputs_data,
+                input_len,
+                2,
+                &actual,
+                &expected,
+            );
+        }
+
+        // Single validator, multiple inputs (fine-grained `(validator, input)` branch).
+        let (ring_keys_1, idx_1, seeds_1, seed_len_1, inputs_1) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &[2], 3, input_len);
+        let expected_1 = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys_1,
+            &idx_1,
+            &seeds_1,
+            seed_len_1 as u32,
+            &inputs_1,
+            input_len as u32,
+        );
+        let actual_1 = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+            &ring_keys_1,
+            &idx_1,
+            &seeds_1,
+            seed_len_1 as u32,
+            &inputs_1,
+            input_len as u32,
+            Some(3),
+            None,
+        )
+        .unwrap();
+        assert_ring_vrf_batch_parity(
+            &ring_keys_1,
+            &inputs_1,
+            input_len,
+            3,
+            &actual_1,
+            &expected_1,
+        );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_handle_errors_and_edge_cases_in_parallel_batch_generation() {
+        const RESULT_ERR: u8 = 1;
+        let input_len = 36usize;
+
+        // Mixed valid and out-of-range prover key indices.
+        let (ring_keys, idx_mixed, seeds_mixed, seed_len, inputs_data) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &[1, 99, 3], 2, input_len);
+        let expected_mixed = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys,
+            &idx_mixed,
+            &seeds_mixed,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+        );
+        for max_threads in [Some(1), Some(2), Some(8)] {
+            let actual_mixed = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed,
+                &seeds_mixed,
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                max_threads,
+                None,
+            )
+            .unwrap();
+            assert_ring_vrf_batch_parity(
+                &ring_keys,
+                &inputs_data,
+                input_len,
+                2,
+                &actual_mixed,
+                &expected_mixed,
+            );
+        }
+
+        // All out-of-range prover key indices.
+        let (ring_keys, idx_bad, seeds_bad, seed_len, inputs_data) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &[99, 100], 2, input_len);
+        let expected_bad = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys,
+            &idx_bad,
+            &seeds_bad,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+        );
+        let actual_bad = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+            &ring_keys,
+            &idx_bad,
+            &seeds_bad,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+            Some(4),
+            None,
+        )
+        .unwrap();
+        assert_eq!(actual_bad, expected_bad);
+
+        // Invalid metadata returns single error byte.
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed,
+                &seeds_mixed,
+                0,
+                &inputs_data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            vec![RESULT_ERR]
+        );
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed,
+                &seeds_mixed[..seeds_mixed.len() - 1],
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            vec![RESULT_ERR]
+        );
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed[..idx_mixed.len() - 1],
+                &seeds_mixed,
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            vec![RESULT_ERR]
+        );
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed[..4],
+                &seeds_mixed,
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            vec![RESULT_ERR]
+        );
+
+        // Empty validators.
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &[],
+                &[],
+                seed_len as u32,
+                &inputs_data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            Vec::<u8>::new()
+        );
+
+        // Empty inputs with non-zero input length (guards zero-stride chunks_exact_mut).
+        assert_eq!(
+            crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                &ring_keys,
+                &idx_mixed,
+                &seeds_mixed,
+                seed_len as u32,
+                &[],
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap(),
+            Vec::<u8>::new()
+        );
+
+        // Zero vrf_input_data_len and empty ring_keys return all-error records.
+        for (rk, inp, inp_len) in [
+            (ring_keys.as_slice(), inputs_data.as_slice(), 0u32),
+            (&[][..], inputs_data.as_slice(), input_len as u32),
+        ] {
+            let expected = crate::ffi::batch_generate_ring_vrf_for_validators(
+                rk,
+                &idx_mixed,
+                &seeds_mixed,
+                seed_len as u32,
+                inp,
+                inp_len,
+            );
+            let actual = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                rk,
+                &idx_mixed,
+                &seeds_mixed,
+                seed_len as u32,
+                inp,
+                inp_len,
+                Some(4),
+                None,
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+
+        // Trailing partial input chunk yields Ok for full chunks and Err for the partial tail.
+        let partial_inputs = &inputs_data[..input_len + 5];
+        let expected_partial = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys,
+            &idx_mixed,
+            &seeds_mixed,
+            seed_len as u32,
+            partial_inputs,
+            input_len as u32,
+        );
+        let actual_partial = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+            &ring_keys,
+            &idx_mixed,
+            &seeds_mixed,
+            seed_len as u32,
+            partial_inputs,
+            input_len as u32,
+            Some(4),
+            None,
+        )
+        .unwrap();
+        assert_ring_vrf_batch_parity(
+            &ring_keys,
+            partial_inputs,
+            input_len,
+            2,
+            &actual_partial,
+            &expected_partial,
+        );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_cancel_parallel_batch_generation_when_flag_is_set() {
+        use std::sync::atomic::AtomicBool;
+
+        let input_len = 36usize;
+        let (ring_keys, prover_indices_bytes, secret_seeds_data, seed_len, inputs_data) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &[0, 1, 2], 2, input_len);
+        let cancelled = AtomicBool::new(true);
+
+        let result = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+            &ring_keys,
+            &prover_indices_bytes,
+            &secret_seeds_data,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+            Some(2),
+            Some(&cancelled),
+        );
+        assert_eq!(result, Err(crate::BatchCancelError::Cancelled));
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_bound_cached_rayon_pools_with_lru_eviction() {
+        let max = crate::pool::MAX_CACHED_POOLS;
+        for size in 1..=(max + 2) {
+            assert!(crate::pool::get_or_create_pool(size).is_some());
+            assert!(crate::pool::cached_pool_count() <= max);
+        }
+
+        let before = crate::pool::cached_pool_sizes();
+        assert_eq!(before.len(), max);
+        let lru_size = *before.last().unwrap();
+        assert!(crate::pool::get_or_create_pool(lru_size).is_some());
+        let after = crate::pool::cached_pool_sizes();
+        assert_eq!(after.len(), max);
+        assert_eq!(after[0], lru_size);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_match_sync_for_parallel_batch_verify_tickets() {
+        // Build 70 tickets (exceeds VERIFY_PREPARE_WINDOW = 64) on the Tiny ring.
+        let (commitment_bytes, verify_data, input_len) = make_valid_batch(70);
+        let expected = crate::ffi::batch_verify_tickets(
+            RingSize::Tiny.size() as u32,
+            &commitment_bytes,
+            &verify_data,
+            input_len as u32,
+        );
+        assert_eq!(expected[0], 0);
+        assert_eq!(expected.len(), 1 + 70 * 32);
+
+        for max_threads in [None, Some(1), Some(4)] {
+            let actual = crate::ffi::batch_verify_tickets_parallel(
+                RingSize::Tiny.size() as u32,
+                &commitment_bytes,
+                &verify_data,
+                input_len as u32,
+                max_threads,
+                None,
+            )
+            .unwrap();
+            assert_eq!(actual, expected, "mismatch for max_threads={max_threads:?}");
+        }
+
+        // Tampered ticket, invalid commitment, truncated bytes, and empty batches.
+        let mut tampered = verify_data.clone();
+        *tampered.last_mut().unwrap() ^= 0xff;
+        let bad_commitment = [0xab; 16];
+        let truncated = &verify_data[..verify_data.len() - 5];
+
+        for (commitment, data) in [
+            (commitment_bytes.as_slice(), tampered.as_slice()),
+            (bad_commitment.as_slice(), verify_data.as_slice()),
+            (commitment_bytes.as_slice(), truncated),
+            (commitment_bytes.as_slice(), &[][..]),
+            (bad_commitment.as_slice(), &[][..]),
+        ] {
+            let expected_case = crate::ffi::batch_verify_tickets(
+                RingSize::Tiny.size() as u32,
+                commitment,
+                data,
+                input_len as u32,
+            );
+            let actual_case = crate::ffi::batch_verify_tickets_parallel(
+                RingSize::Tiny.size() as u32,
+                commitment,
+                data,
+                input_len as u32,
+                Some(2),
+                None,
+            )
+            .unwrap();
+            assert_eq!(actual_case, expected_case);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_cancel_parallel_batch_verify_tickets_when_flag_is_set() {
+        use std::sync::atomic::AtomicBool;
+
+        let (commitment_bytes, verify_data, input_len) = make_valid_batch(4);
+        let cancelled = AtomicBool::new(true);
+        let result = crate::ffi::batch_verify_tickets_parallel(
+            RingSize::Tiny.size() as u32,
+            &commitment_bytes,
+            &verify_data,
+            input_len as u32,
+            Some(2),
+            Some(&cancelled),
+        );
+        assert_eq!(result, Err(crate::BatchCancelError::Cancelled));
+    }
 }
