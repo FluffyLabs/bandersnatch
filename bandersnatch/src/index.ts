@@ -458,6 +458,10 @@ async function withBridgedAbortSignal<T>(
  * - `options.maxThreads` is not a positive uint32 integer (`RangeError`).
  * - `options.signal` is aborted before start or mid-batch (rejects with
  *   `signal.reason` when defined, else an `Error` with `name = "AbortError"`).
+ *
+ * Caller input buffers are snapshotted at invocation time on both the native
+ * and WASM backends, so mutating them after calling this function does not
+ * affect the result.
  */
 export async function batchGenerateRingVrfForValidatorsAsync(
   ringKeys: Uint8Array,
@@ -491,17 +495,21 @@ export async function batchGenerateRingVrfForValidatorsAsync(
     );
   }
 
+  const ringKeysSnapshot = ringKeys.slice();
+  const secretSeedsSnapshot = secretSeedsData.slice();
+  const inputsSnapshot = inputsData.slice();
+
   await yieldToEventLoop(signal);
   if (signal?.aborted) {
     throw createAbortError(signal);
   }
 
   return wasmBinding!.batch_generate_ring_vrf_for_validators(
-    ringKeys,
+    ringKeysSnapshot,
     proverKeyIndicesData,
-    secretSeedsData,
+    secretSeedsSnapshot,
     secretSeedDataLen,
-    inputsData,
+    inputsSnapshot,
     vrfInputDataLen
   );
 }
@@ -556,6 +564,10 @@ export function batchVerifyTickets(
  * - `options.maxThreads` is not a positive uint32 integer (`RangeError`).
  * - `options.signal` is aborted before start or mid-batch (rejects with
  *   `signal.reason` when defined, else an `Error` with `name = "AbortError"`).
+ *
+ * Caller input buffers are snapshotted at invocation time on both the native
+ * and WASM backends, so mutating them after calling this function does not
+ * affect the result.
  */
 export async function batchVerifyTicketsAsync(
   ringSize: number,
@@ -584,10 +596,18 @@ export async function batchVerifyTicketsAsync(
     );
   }
 
+  const commitmentSnapshot = commitment.slice();
+  const ticketsSnapshot = ticketsData.slice();
+
   await yieldToEventLoop(signal);
   if (signal?.aborted) {
     throw createAbortError(signal);
   }
 
-  return wasmBinding!.batch_verify_tickets(ringSize, commitment, ticketsData, vrfInputDataLen);
+  return wasmBinding!.batch_verify_tickets(
+    ringSize,
+    commitmentSnapshot,
+    ticketsSnapshot,
+    vrfInputDataLen
+  );
 }

@@ -21,9 +21,9 @@ Bandersnatch VRF and Ring VRF primitives (`@typeberry/bandersnatch`), auto-loadi
 Use `batchGenerateRingVrfForValidatorsAsync` and `batchVerifyTicketsAsync` to run heavy Ring VRF workloads off the Node.js event loop (the synchronous methods remain available for compatibility). On native platforms, `bandersnatch-core` enables the `parallel` Cargo feature (`ark-vrf/parallel` + `rayon`) and runs work inside a shared global Rayon thread pool (or a bounded MRU cache of up to 4 sub-pools when `options.maxThreads` is strictly smaller than the global pool). WASM builds exclude `rayon` and stay single-threaded.
 
 ```ts
-import init, { bandersnatch } from "@typeberry/native";
+import { initAll, bandersnatch } from "@typeberry/native";
 
-await init(); // or initAll()
+await initAll();
 
 const controller = new AbortController();
 const options = { maxThreads: 8, signal: controller.signal }; // BatchAsyncOptions

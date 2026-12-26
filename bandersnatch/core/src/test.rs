@@ -962,16 +962,17 @@ mod tests {
     #[test]
     fn should_bound_cached_rayon_pools_with_lru_eviction() {
         let max = crate::pool::MAX_CACHED_POOLS;
+        let mut cache = crate::pool::PoolCache::new(max);
         for size in 1..=(max + 2) {
-            assert!(crate::pool::get_or_create_pool(size).is_some());
-            assert!(crate::pool::cached_pool_count() <= max);
+            assert!(cache.get_or_create(size).is_some());
+            assert!(cache.len() <= max);
         }
 
-        let before = crate::pool::cached_pool_sizes();
+        let before = cache.sizes();
         assert_eq!(before.len(), max);
         let lru_size = *before.last().unwrap();
-        assert!(crate::pool::get_or_create_pool(lru_size).is_some());
-        let after = crate::pool::cached_pool_sizes();
+        assert!(cache.get_or_create(lru_size).is_some());
+        let after = cache.sizes();
         assert_eq!(after.len(), max);
         assert_eq!(after[0], lru_size);
     }

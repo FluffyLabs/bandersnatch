@@ -50,6 +50,6 @@
     "lint": "cargo fmt --all --check -q",
     "test": "cargo test --verbose",
     "test:native": "node --test native.test.mjs",
-    "bench:native": "node bench.mjs"
+    "bench:native": "node --experimental-strip-types bench.mjs"
   }
 }

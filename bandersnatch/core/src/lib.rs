@@ -314,38 +314,60 @@ pub(crate) mod pool {
 
     pub(crate) const MAX_CACHED_POOLS: usize = 4;
 
-    type PoolCache = Mutex<Vec<(usize, Arc<rayon::ThreadPool>)>>;
+    pub(crate) struct PoolCache {
+        entries: Vec<(usize, Arc<rayon::ThreadPool>)>,
+        max_entries: usize,
+    }
 
-    static CACHED_POOLS: OnceLock<PoolCache> = OnceLock::new();
+    impl PoolCache {
+        pub(crate) fn new(max_entries: usize) -> Self {
+            Self {
+                entries: Vec::new(),
+                max_entries,
+            }
+        }
 
-    fn cache() -> &'static PoolCache {
-        CACHED_POOLS.get_or_init(|| Mutex::new(Vec::new()))
+        pub(crate) fn get_or_create(&mut self, threads: usize) -> Option<Arc<rayon::ThreadPool>> {
+            if let Some(pos) = self.entries.iter().position(|(size, _)| *size == threads) {
+                let entry = self.entries.remove(pos);
+                let pool = Arc::clone(&entry.1);
+                self.entries.insert(0, entry);
+                return Some(pool);
+            }
+
+            let built = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(move |idx| format!("bandersnatch-{threads}-{idx}"))
+                .build()
+                .ok()?;
+            let pool = Arc::new(built);
+            self.entries.insert(0, (threads, Arc::clone(&pool)));
+            if self.entries.len() > self.max_entries {
+                self.entries.pop();
+            }
+            Some(pool)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn len(&self) -> usize {
+            self.entries.len()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sizes(&self) -> Vec<usize> {
+            self.entries.iter().map(|(size, _)| *size).collect()
+        }
+    }
+
+    static CACHED_POOLS: OnceLock<Mutex<PoolCache>> = OnceLock::new();
+
+    fn cache() -> &'static Mutex<PoolCache> {
+        CACHED_POOLS.get_or_init(|| Mutex::new(PoolCache::new(MAX_CACHED_POOLS)))
     }
 
     pub(crate) fn get_or_create_pool(threads: usize) -> Option<Arc<rayon::ThreadPool>> {
-        let mut pools = match cache().lock() {
-            Ok(guard) => guard,
-            Err(_) => return None,
-        };
-
-        if let Some(pos) = pools.iter().position(|(size, _)| *size == threads) {
-            let entry = pools.remove(pos);
-            let pool = Arc::clone(&entry.1);
-            pools.insert(0, entry);
-            return Some(pool);
-        }
-
-        let built = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(move |idx| format!("bandersnatch-{threads}-{idx}"))
-            .build()
-            .ok()?;
-        let pool = Arc::new(built);
-        pools.insert(0, (threads, Arc::clone(&pool)));
-        if pools.len() > MAX_CACHED_POOLS {
-            pools.pop();
-        }
-        Some(pool)
+        let mut pools = cache().lock().ok()?;
+        pools.get_or_create(threads)
     }
 
     /// Execute `f` on Rayon's shared global pool, or on a cached bounded
@@ -364,19 +386,6 @@ pub(crate) mod pool {
             }
         }
         f()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cached_pool_count() -> usize {
-        cache().lock().map(|pools| pools.len()).unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cached_pool_sizes() -> Vec<usize> {
-        cache()
-            .lock()
-            .map(|pools| pools.iter().map(|(size, _)| *size).collect())
-            .unwrap_or_default()
     }
 }
 

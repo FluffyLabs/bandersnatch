@@ -244,6 +244,25 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
     );
     assertBatchParity(api, 6, oob.ringKeys, oob.inputsData, 2, oobAsync, oobSync);
 
+    // Caller mutation isolation: inputs are snapshotted at invocation on both native and WASM.
+    const mutRingKeys = new Uint8Array(fx.ringKeys);
+    const mutIndices = new Uint32Array(fx.indices);
+    const mutSeeds = new Uint8Array(fx.secretSeedsData);
+    const mutInputs = new Uint8Array(fx.inputsData);
+    const pendingGen = api.batchGenerateRingVrfForValidatorsAsync(
+      mutRingKeys,
+      mutIndices,
+      mutSeeds,
+      SEED_LEN,
+      mutInputs,
+      INPUT_LEN,
+    );
+    mutRingKeys.fill(0xff);
+    mutIndices.fill(0xffffffff);
+    mutSeeds.fill(0xff);
+    mutInputs.fill(0xff);
+    assertBatchParity(api, 6, fx.ringKeys, fx.inputsData, 2, await pendingGen, nativeSync);
+
     await assert.rejects(
       () =>
         api.batchGenerateRingVrfForValidatorsAsync(
@@ -437,6 +456,14 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
         new Uint8Array(api.batchVerifyTickets(6, comm, data, INPUT_LEN)),
       );
     }
+
+    // Caller mutation isolation: inputs are snapshotted at invocation on both native and WASM.
+    const mutComm = new Uint8Array(commitment);
+    const mutTickets = new Uint8Array(ticketsData);
+    const pendingVerify = api.batchVerifyTicketsAsync(6, mutComm, mutTickets, INPUT_LEN);
+    mutComm.fill(0xff);
+    mutTickets.fill(0xff);
+    assert.deepEqual(new Uint8Array(await pendingVerify), new Uint8Array(verifyNativeSync));
 
     await assert.rejects(
       () => api.batchVerifyTicketsAsync(6, commitment, ticketsData, INPUT_LEN, { maxThreads: 0 }),
