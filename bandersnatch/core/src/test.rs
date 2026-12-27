@@ -1053,4 +1053,118 @@ mod tests {
         );
         assert_eq!(result, Err(crate::BatchCancelError::Cancelled));
     }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_not_deadlock_initializing_ring_proof_params_concurrently_inside_rayon_pool() {
+        use std::sync::{Arc, Barrier, OnceLock};
+
+        for pool_threads in [2usize, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(pool_threads)
+                .build()
+                .expect("should build rayon pool");
+
+            for _ in 0..4 {
+                let lock = Arc::new(OnceLock::new());
+                let barrier = Arc::new(Barrier::new(pool_threads * 2));
+                std::thread::scope(|s| {
+                    for _ in 0..(pool_threads * 2) {
+                        let pool = &pool;
+                        let lock = Arc::clone(&lock);
+                        let barrier = Arc::clone(&barrier);
+                        s.spawn(move || {
+                            barrier.wait();
+                            let params = pool.install(|| {
+                                lock.get_or_init(|| {
+                                    crate::build_ring_proof_params(RingSize::Full.size())
+                                })
+                            });
+                            assert!(params.max_ring_size() >= RingSize::Full.size());
+                        });
+                    }
+                });
+            }
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn should_run_concurrent_parallel_generation_and_verification_with_max_threads() {
+        use std::sync::{Arc, Barrier};
+
+        let input_len = 36usize;
+        let (ring_keys, prover_indices_bytes, secret_seeds_data, seed_len, inputs_data) =
+            make_ffi_ring_inputs(RingSize::Tiny.size(), &[0, 1, 2], 2, input_len);
+        let expected_gen = crate::ffi::batch_generate_ring_vrf_for_validators(
+            &ring_keys,
+            &prover_indices_bytes,
+            &secret_seeds_data,
+            seed_len as u32,
+            &inputs_data,
+            input_len as u32,
+        );
+
+        let (commitment_bytes, verify_data, verify_input_len) = make_valid_batch(4);
+        let expected_verify = crate::ffi::batch_verify_tickets(
+            RingSize::Tiny.size() as u32,
+            &commitment_bytes,
+            &verify_data,
+            verify_input_len as u32,
+        );
+
+        let barrier = Arc::new(Barrier::new(8));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                let barrier = Arc::clone(&barrier);
+                let ring_keys = &ring_keys;
+                let prover_indices_bytes = &prover_indices_bytes;
+                let secret_seeds_data = &secret_seeds_data;
+                let inputs_data = &inputs_data;
+                let expected_gen = &expected_gen;
+                s.spawn(move || {
+                    barrier.wait();
+                    let actual = crate::ffi::batch_generate_ring_vrf_for_validators_parallel(
+                        ring_keys,
+                        prover_indices_bytes,
+                        secret_seeds_data,
+                        seed_len as u32,
+                        inputs_data,
+                        input_len as u32,
+                        Some(4),
+                        None,
+                    )
+                    .unwrap();
+                    assert_ring_vrf_batch_parity(
+                        ring_keys,
+                        inputs_data,
+                        input_len,
+                        2,
+                        &actual,
+                        expected_gen,
+                    );
+                });
+            }
+
+            for _ in 0..4 {
+                let barrier = Arc::clone(&barrier);
+                let commitment_bytes = &commitment_bytes;
+                let verify_data = &verify_data;
+                let expected_verify = &expected_verify;
+                s.spawn(move || {
+                    barrier.wait();
+                    let actual = crate::ffi::batch_verify_tickets_parallel(
+                        RingSize::Tiny.size() as u32,
+                        commitment_bytes,
+                        verify_data,
+                        verify_input_len as u32,
+                        Some(4),
+                        None,
+                    )
+                    .unwrap();
+                    assert_eq!(&actual, expected_verify);
+                });
+            }
+        });
+    }
 }

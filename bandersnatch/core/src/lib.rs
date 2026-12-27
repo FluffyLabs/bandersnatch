@@ -57,24 +57,60 @@ pub struct RingVrfSignature {
     pub proof: RingProof,
 }
 
+fn build_ring_proof_params_direct(size: usize) -> RingProofParams {
+    use bandersnatch::PcsParams;
+    let buf = include_bytes!("../../data/zcash-srs-2-11-uncompressed.bin");
+    let pcs_params =
+        PcsParams::deserialize_uncompressed_unchecked(&mut &buf[..]).expect("binary data invalid");
+    RingProofParams::from_pcs_params(size, pcs_params).expect("invalid ring proof params")
+}
+
+#[cfg(feature = "parallel")]
+pub(crate) fn build_ring_proof_params(size: usize) -> RingProofParams {
+    // Run initialization on an isolated 1-thread Rayon pool via `spawn` + blocking
+    // channel receive (not `install`). Calling `install` from a Rayon worker uses
+    // `in_worker_cross`, which can steal another task waiting on the same `OnceLock`
+    // and self-deadlock while parallel FFTs run inside `from_pcs_params`.
+    let Ok(init_pool) = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .thread_name(|_| "bandersnatch-init".to_string())
+        .panic_handler(|_| {})
+        .build()
+    else {
+        return build_ring_proof_params_direct(size);
+    };
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    init_pool.spawn(move || {
+        let _ = tx.send(build_ring_proof_params_direct(size));
+    });
+    rx.recv().expect("ring proof params init thread panicked")
+}
+
+#[cfg(not(feature = "parallel"))]
+fn build_ring_proof_params(size: usize) -> RingProofParams {
+    build_ring_proof_params_direct(size)
+}
+
 /// Get or initialize ring proof parameters for the given ring size.
 pub fn ring_proof_params(ring_size: RingSize) -> &'static RingProofParams {
     use std::sync::OnceLock;
     static PARAMS_TINY: OnceLock<RingProofParams> = OnceLock::new();
     static PARAMS_FULL: OnceLock<RingProofParams> = OnceLock::new();
 
-    let init = |size: usize| {
-        use bandersnatch::PcsParams;
-        let buf = include_bytes!("../../data/zcash-srs-2-11-uncompressed.bin");
-        let pcs_params = PcsParams::deserialize_uncompressed_unchecked(&mut &buf[..])
-            .expect("binary data invalid");
-        RingProofParams::from_pcs_params(size, pcs_params).expect("invalid ring proof params")
-    };
-
     match ring_size {
-        RingSize::Tiny => PARAMS_TINY.get_or_init(|| init(ring_size.size())),
-        RingSize::Full => PARAMS_FULL.get_or_init(|| init(ring_size.size())),
+        RingSize::Tiny => PARAMS_TINY.get_or_init(|| build_ring_proof_params(ring_size.size())),
+        RingSize::Full => PARAMS_FULL.get_or_init(|| build_ring_proof_params(ring_size.size())),
     }
+}
+
+/// Build a ring verifier from pre-initialized ring parameters and a commitment.
+fn build_ring_verifier_with(
+    ring_params: &RingProofParams,
+    commitment: RingCommitment,
+) -> RingVerifier {
+    let verifier_key = ring_params.verifier_key_from_commitment(commitment);
+    ring_params.verifier(verifier_key)
 }
 
 /// Build a ring verifier from a commitment for the given ring size.
@@ -84,9 +120,7 @@ pub fn ring_proof_params(ring_size: RingSize) -> &'static RingProofParams {
 /// `PiopParams` (sized to the ring's domain), so callers verifying many
 /// signatures against the same ring should build it once and reuse it.
 fn build_ring_verifier(ring_size: RingSize, commitment: RingCommitment) -> RingVerifier {
-    let ring_params = ring_proof_params(ring_size);
-    let verifier_key = ring_params.verifier_key_from_commitment(commitment);
-    ring_params.verifier(verifier_key)
+    build_ring_verifier_with(ring_proof_params(ring_size), commitment)
 }
 
 /// Construct VRF Input Point from arbitrary data (section 1.2).
@@ -1006,15 +1040,19 @@ pub mod ffi {
             return Err(BatchCancelError::Cancelled);
         }
 
-        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
-            let ring_size = RingSize::from_size(public_keys.len());
-            let ring_params = ring_proof_params(ring_size);
-            let valid_limit = public_keys.len().min(ring_params.max_ring_size());
-            if prover_key_indices.iter().all(|&idx| idx >= valid_limit) {
-                fill_ring_vrf_error_records(&mut output);
-                return Ok(output);
-            }
+        let ring_size = RingSize::from_size(public_keys.len());
+        let ring_params = ring_proof_params(ring_size);
+        let valid_limit = public_keys.len().min(ring_params.max_ring_size());
+        if prover_key_indices.iter().all(|&idx| idx >= valid_limit) {
+            fill_ring_vrf_error_records(&mut output);
+            return Ok(output);
+        }
 
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
             let pts: Vec<_> = public_keys.iter().map(|pk| pk.0).collect();
             let prover_key = ring_params.prover_key(&pts);
 
@@ -1227,13 +1265,18 @@ pub mod ffi {
         };
 
         let ring_size = RingSize::from_size(ring_size as usize);
+        let ring_params = ring_proof_params(ring_size);
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
 
         crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
             if is_cancelled() {
                 return Err(BatchCancelError::Cancelled);
             }
 
-            let verifier = build_ring_verifier(ring_size, commitment);
+            let verifier = build_ring_verifier_with(ring_params, commitment);
             let mut batch = BatchVerifier::new(verifier);
             let mut result = Vec::with_capacity(1 + num_tickets * 32);
             result.push(RESULT_OK);

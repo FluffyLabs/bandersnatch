@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { test } from "node:test";
 import { getNativePackageName, loadNativeBinding } from "./src/native.ts";
 
@@ -565,5 +567,114 @@ test("batchVerifyTicketsAsync matches sync, handles edge cases, concurrency, eve
     );
   } finally {
     clearTimeout(timer);
+  }
+});
+
+test("concurrent cold-start async batch generation and verification with maxThreads do not deadlock", async () => {
+  const native = await loadNativeBinding();
+  const fx = makeRingFixture(native, 1023, [0], 1);
+  const commitment = native.ringCommitment(fx.ringKeys).subarray(1);
+  const generated = native.batchGenerateRingVrfForValidators(
+    fx.ringKeys,
+    fx.proverKeyIndicesData,
+    fx.secretSeedsData,
+    SEED_LEN,
+    fx.inputsData,
+    INPUT_LEN,
+  );
+  const ticket = buildTicketsData(generated, fx.inputsData, fx.numInputs);
+
+  const payload = JSON.stringify({
+    ringKeys: Buffer.from(fx.ringKeys).toString("base64"),
+    proverKeyIndicesData: Buffer.from(fx.proverKeyIndicesData).toString("base64"),
+    secretSeedsData: Buffer.from(fx.secretSeedsData).toString("base64"),
+    inputsData: Buffer.from(fx.inputsData).toString("base64"),
+    commitment: Buffer.from(commitment).toString("base64"),
+    ticket: Buffer.from(ticket).toString("base64"),
+  });
+
+  const subPoolThreads = Math.max(1, Math.min(4, availableParallelism() - 1));
+  const threadCaps = [...new Set([subPoolThreads, 2, 4, 8])];
+  const nodeArgs = [...process.execArgv.filter((arg) => arg !== "--test"), "--input-type=module", "-e"];
+
+  const generateScript = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { loadNativeBinding } from "./src/native.ts";
+    const native = await loadNativeBinding();
+    const data = JSON.parse(fs.readFileSync(0, "utf8"));
+    const ringKeys = Buffer.from(data.ringKeys, "base64");
+    const proverKeyIndicesData = Buffer.from(data.proverKeyIndicesData, "base64");
+    const secretSeedsData = Buffer.from(data.secretSeedsData, "base64");
+    const inputsData = Buffer.from(data.inputsData, "base64");
+    const maxThreads = Number(process.env.MAX_THREADS);
+    const results = await Promise.all(
+      [0, 1, 2, 3].map(() =>
+        native.batchGenerateRingVrfForValidatorsAsync(
+          ringKeys,
+          proverKeyIndicesData,
+          secretSeedsData,
+          ${SEED_LEN},
+          inputsData,
+          ${INPUT_LEN},
+          maxThreads,
+        ),
+      ),
+    );
+    for (const res of results) {
+      assert.equal(res.length, ${RECORD_SIZE});
+      assert.equal(res[0], 0);
+    }
+  `;
+
+  const verifyScript = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { loadNativeBinding } from "./src/native.ts";
+    const native = await loadNativeBinding();
+    const data = JSON.parse(fs.readFileSync(0, "utf8"));
+    const commitment = Buffer.from(data.commitment, "base64");
+    const ticket = Buffer.from(data.ticket, "base64");
+    const maxThreads = Number(process.env.MAX_THREADS);
+    const results = await Promise.all(
+      [0, 1, 2, 3].map(() =>
+        native.batchVerifyTicketsAsync(1023, commitment, ticket, ${INPUT_LEN}, maxThreads),
+      ),
+    );
+    for (const res of results) {
+      assert.equal(res.length, 33);
+      assert.equal(res[0], 0);
+    }
+  `;
+
+  for (const [label, script] of [
+    ["generate", generateScript],
+    ["verify", verifyScript],
+  ]) {
+    for (let trial = 0; trial < 8; trial++) {
+      const maxThreads = threadCaps[trial % threadCaps.length];
+      const res = spawnSync(process.execPath, [...nodeArgs, script], {
+        cwd: new URL(".", import.meta.url),
+        input: payload,
+        encoding: "utf8",
+        timeout: 15_000,
+        env: { ...process.env, MAX_THREADS: String(maxThreads) },
+      });
+      assert.equal(
+        res.error,
+        undefined,
+        `${label} trial ${trial} (maxThreads=${maxThreads}) failed: ${res.error?.message}`,
+      );
+      assert.equal(
+        res.signal,
+        null,
+        `${label} trial ${trial} (maxThreads=${maxThreads}) terminated by ${res.signal}\n${res.stderr}`,
+      );
+      assert.equal(
+        res.status,
+        0,
+        `${label} trial ${trial} (maxThreads=${maxThreads}) exited ${res.status}\n${res.stderr}`,
+      );
+    }
   }
 });
