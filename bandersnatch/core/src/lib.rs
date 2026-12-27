@@ -57,24 +57,60 @@ pub struct RingVrfSignature {
     pub proof: RingProof,
 }
 
+fn build_ring_proof_params_direct(size: usize) -> RingProofParams {
+    use bandersnatch::PcsParams;
+    let buf = include_bytes!("../../data/zcash-srs-2-11-uncompressed.bin");
+    let pcs_params =
+        PcsParams::deserialize_uncompressed_unchecked(&mut &buf[..]).expect("binary data invalid");
+    RingProofParams::from_pcs_params(size, pcs_params).expect("invalid ring proof params")
+}
+
+#[cfg(feature = "parallel")]
+pub(crate) fn build_ring_proof_params(size: usize) -> RingProofParams {
+    // Run initialization on an isolated 1-thread Rayon pool via `spawn` + blocking
+    // channel receive (not `install`). Calling `install` from a Rayon worker uses
+    // `in_worker_cross`, which can steal another task waiting on the same `OnceLock`
+    // and self-deadlock while parallel FFTs run inside `from_pcs_params`.
+    let Ok(init_pool) = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .thread_name(|_| "bandersnatch-init".to_string())
+        .panic_handler(|_| {})
+        .build()
+    else {
+        return build_ring_proof_params_direct(size);
+    };
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    init_pool.spawn(move || {
+        let _ = tx.send(build_ring_proof_params_direct(size));
+    });
+    rx.recv().expect("ring proof params init thread panicked")
+}
+
+#[cfg(not(feature = "parallel"))]
+fn build_ring_proof_params(size: usize) -> RingProofParams {
+    build_ring_proof_params_direct(size)
+}
+
 /// Get or initialize ring proof parameters for the given ring size.
 pub fn ring_proof_params(ring_size: RingSize) -> &'static RingProofParams {
     use std::sync::OnceLock;
     static PARAMS_TINY: OnceLock<RingProofParams> = OnceLock::new();
     static PARAMS_FULL: OnceLock<RingProofParams> = OnceLock::new();
 
-    let init = |size: usize| {
-        use bandersnatch::PcsParams;
-        let buf = include_bytes!("../../data/zcash-srs-2-11-uncompressed.bin");
-        let pcs_params = PcsParams::deserialize_uncompressed_unchecked(&mut &buf[..])
-            .expect("binary data invalid");
-        RingProofParams::from_pcs_params(size, pcs_params).expect("invalid ring proof params")
-    };
-
     match ring_size {
-        RingSize::Tiny => PARAMS_TINY.get_or_init(|| init(ring_size.size())),
-        RingSize::Full => PARAMS_FULL.get_or_init(|| init(ring_size.size())),
+        RingSize::Tiny => PARAMS_TINY.get_or_init(|| build_ring_proof_params(ring_size.size())),
+        RingSize::Full => PARAMS_FULL.get_or_init(|| build_ring_proof_params(ring_size.size())),
     }
+}
+
+/// Build a ring verifier from pre-initialized ring parameters and a commitment.
+fn build_ring_verifier_with(
+    ring_params: &RingProofParams,
+    commitment: RingCommitment,
+) -> RingVerifier {
+    let verifier_key = ring_params.verifier_key_from_commitment(commitment);
+    ring_params.verifier(verifier_key)
 }
 
 /// Build a ring verifier from a commitment for the given ring size.
@@ -84,14 +120,19 @@ pub fn ring_proof_params(ring_size: RingSize) -> &'static RingProofParams {
 /// `PiopParams` (sized to the ring's domain), so callers verifying many
 /// signatures against the same ring should build it once and reuse it.
 fn build_ring_verifier(ring_size: RingSize, commitment: RingCommitment) -> RingVerifier {
-    let ring_params = ring_proof_params(ring_size);
-    let verifier_key = ring_params.verifier_key_from_commitment(commitment);
-    ring_params.verifier(verifier_key)
+    build_ring_verifier_with(ring_proof_params(ring_size), commitment)
 }
 
 /// Construct VRF Input Point from arbitrary data (section 1.2).
 pub fn vrf_input_point(vrf_input_data: &[u8]) -> Result<Input, Error> {
     Input::new(vrf_input_data).ok_or(Error::InvalidPointData)
+}
+
+/// Error returned when an interruptible batch Ring VRF operation is cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchCancelError {
+    /// Generation was cancelled via the caller's cancellation flag.
+    Cancelled,
 }
 
 /// Errors that can occur during VRF operations.
@@ -301,6 +342,104 @@ fn ring_vrf_error_results(count: usize, error: Error) -> Vec<Result<Vec<u8>, Err
     vec![Err(error); count]
 }
 
+#[cfg(feature = "parallel")]
+pub(crate) mod pool {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    pub(crate) const MAX_CACHED_POOLS: usize = 4;
+
+    pub(crate) struct PoolCache {
+        entries: Vec<(usize, Arc<rayon::ThreadPool>)>,
+        max_entries: usize,
+    }
+
+    impl PoolCache {
+        pub(crate) fn new(max_entries: usize) -> Self {
+            Self {
+                entries: Vec::new(),
+                max_entries,
+            }
+        }
+
+        pub(crate) fn get_or_create(&mut self, threads: usize) -> Option<Arc<rayon::ThreadPool>> {
+            if let Some(pos) = self.entries.iter().position(|(size, _)| *size == threads) {
+                let entry = self.entries.remove(pos);
+                let pool = Arc::clone(&entry.1);
+                self.entries.insert(0, entry);
+                return Some(pool);
+            }
+
+            let built = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(move |idx| format!("bandersnatch-{threads}-{idx}"))
+                .build()
+                .ok()?;
+            let pool = Arc::new(built);
+            self.entries.insert(0, (threads, Arc::clone(&pool)));
+            if self.entries.len() > self.max_entries {
+                self.entries.pop();
+            }
+            Some(pool)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn len(&self) -> usize {
+            self.entries.len()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sizes(&self) -> Vec<usize> {
+            self.entries.iter().map(|(size, _)| *size).collect()
+        }
+    }
+
+    static CACHED_POOLS: OnceLock<Mutex<PoolCache>> = OnceLock::new();
+
+    fn cache() -> &'static Mutex<PoolCache> {
+        CACHED_POOLS.get_or_init(|| Mutex::new(PoolCache::new(MAX_CACHED_POOLS)))
+    }
+
+    pub(crate) fn get_or_create_pool(threads: usize) -> Option<Arc<rayon::ThreadPool>> {
+        let mut pools = cache().lock().ok()?;
+        pools.get_or_create(threads)
+    }
+
+    /// Execute `f` on Rayon's shared global pool, or on a cached bounded
+    /// sub-pool when `max_threads` is strictly smaller than the global pool.
+    pub(crate) fn run_in_pool<R: Send>(
+        max_threads: Option<usize>,
+        f: impl FnOnce() -> R + Send,
+    ) -> R {
+        let global_threads = rayon::current_num_threads();
+        if let Some(cap) = max_threads {
+            let target = cap.max(1);
+            if target < global_threads
+                && let Some(pool) = get_or_create_pool(target)
+            {
+                return pool.install(f);
+            }
+        }
+        f()
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn parse_vrf_inputs(inputs_data: &[u8], vrf_input_data_len: usize) -> Vec<Result<Input, Error>> {
+    if vrf_input_data_len == 0 {
+        return vec![Err(Error::InvalidPointData)];
+    }
+
+    inputs_data
+        .chunks(vrf_input_data_len)
+        .map(|vrf_input_data| {
+            if vrf_input_data.len() < vrf_input_data_len {
+                return Err(Error::InvalidPointData);
+            }
+            vrf_input_point(vrf_input_data)
+        })
+        .collect()
+}
+
 fn generate_ring_vrf_signatures_with_prover(
     secret: &Secret,
     prover: &RingProver,
@@ -496,6 +635,8 @@ pub mod ffi {
 
     const RESULT_OK: u8 = 0;
     const RESULT_ERR: u8 = 1;
+    #[cfg(feature = "parallel")]
+    const RING_VRF_RECORD_SIZE: usize = 1 + RING_SIGNATURE_SIZE;
 
     pub fn ring_commitment(keys: &[u8]) -> Vec<u8> {
         let ring_size = if keys.len() / PUBLIC_KEY_SIZE == RingSize::Full.size() {
@@ -620,16 +761,45 @@ pub mod ffi {
     }
 
     fn decode_prover_key_indices(prover_key_indices: &[u8]) -> Result<Vec<usize>, Error> {
-        if prover_key_indices.len() % 4 != 0 {
+        if !prover_key_indices.len().is_multiple_of(4) {
             return Err(Error::InvalidSignature);
         }
 
         Ok(prover_key_indices
-            .chunks_exact(4)
-            .map(|chunk| {
-                u32::from_le_bytes(chunk.try_into().expect("chunk length checked")) as usize
-            })
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&chunk| u32::from_le_bytes(chunk) as usize)
             .collect())
+    }
+
+    struct DecodedValidatorBatch<'a> {
+        prover_key_indices: Vec<usize>,
+        secret_seeds: Vec<&'a [u8]>,
+    }
+
+    fn decode_validator_batch<'a>(
+        prover_key_indices: &[u8],
+        secret_seeds_data: &'a [u8],
+        secret_seed_data_len: u32,
+    ) -> Result<DecodedValidatorBatch<'a>, Error> {
+        let secret_seed_data_len = secret_seed_data_len as usize;
+        if secret_seed_data_len == 0
+            || !secret_seeds_data.len().is_multiple_of(secret_seed_data_len)
+        {
+            return Err(Error::InvalidSignature);
+        }
+
+        let prover_key_indices = decode_prover_key_indices(prover_key_indices)?;
+        let secret_seeds: Vec<_> = secret_seeds_data.chunks(secret_seed_data_len).collect();
+        if prover_key_indices.len() != secret_seeds.len() {
+            return Err(Error::InvalidSignature);
+        }
+
+        Ok(DecodedValidatorBatch {
+            prover_key_indices,
+            secret_seeds,
+        })
     }
 
     pub fn generate_ring_vrf(
@@ -684,20 +854,17 @@ pub mod ffi {
         inputs_data: &[u8],
         vrf_input_data_len: u32,
     ) -> Vec<u8> {
-        let secret_seed_data_len = secret_seed_data_len as usize;
-        if secret_seed_data_len == 0 || secret_seeds_data.len() % secret_seed_data_len != 0 {
-            return vec![RESULT_ERR];
-        }
-
-        let prover_key_indices = match decode_prover_key_indices(prover_key_indices) {
-            Ok(indices) => indices,
+        let DecodedValidatorBatch {
+            prover_key_indices,
+            secret_seeds,
+        } = match decode_validator_batch(
+            prover_key_indices,
+            secret_seeds_data,
+            secret_seed_data_len,
+        ) {
+            Ok(batch) => batch,
             Err(_) => return vec![RESULT_ERR],
         };
-
-        let secret_seeds: Vec<_> = secret_seeds_data.chunks(secret_seed_data_len).collect();
-        if prover_key_indices.len() != secret_seeds.len() {
-            return vec![RESULT_ERR];
-        }
 
         let public_keys: Vec<_> = ring_keys
             .chunks(PUBLIC_KEY_SIZE)
@@ -716,6 +883,279 @@ pub mod ffi {
         };
 
         encode_ring_vrf_generation_results(results)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn fill_ring_vrf_error_records(buf: &mut [u8]) {
+        for record in buf.as_chunks_mut::<RING_VRF_RECORD_SIZE>().0 {
+            record[0] = RESULT_ERR;
+            record[1..].fill(0);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    fn write_ring_vrf_record(
+        secret: &Secret,
+        prover: &RingProver,
+        input: Result<Input, Error>,
+        out: &mut [u8; RING_VRF_RECORD_SIZE],
+    ) {
+        let Ok(input) = input else {
+            out[0] = RESULT_ERR;
+            out[1..].fill(0);
+            return;
+        };
+
+        let output = secret.output(input);
+        let proof = ark_vrf::ring::Prover::prove(secret, input, output, &[], prover);
+        let sig = RingVrfSignature { output, proof };
+        let mut cursor = &mut out[1..];
+        if sig.serialize_compressed(&mut cursor).is_ok() && cursor.is_empty() {
+            out[0] = RESULT_OK;
+        } else {
+            out[0] = RESULT_ERR;
+            out[1..].fill(0);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[allow(clippy::too_many_arguments)]
+    fn write_validator_records(
+        ring_params: &RingProofParams,
+        prover_key: &ark_vrf::ring::RingProverKey<BandersnatchSha512Ell2>,
+        valid_limit: usize,
+        prover_key_index: usize,
+        secret_seed: &[u8],
+        parsed_inputs: &[Result<Input, Error>],
+        validator_out: &mut [u8],
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), BatchCancelError> {
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        if prover_key_index >= valid_limit {
+            fill_ring_vrf_error_records(validator_out);
+            return Ok(());
+        }
+
+        let secret = Secret::from_seed(secret_seed);
+        let prover = ring_params.prover(prover_key.clone(), prover_key_index);
+        for (&input, record_out) in parsed_inputs
+            .iter()
+            .zip(validator_out.as_chunks_mut::<RING_VRF_RECORD_SIZE>().0)
+        {
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+            write_ring_vrf_record(&secret, &prover, input, record_out);
+        }
+
+        Ok(())
+    }
+
+    /// Parallel, cancellable multi-validator batch ring VRF generation.
+    ///
+    /// Runs on Rayon's shared global thread pool (or a cached bounded sub-pool
+    /// when `max_threads` is smaller than the global pool), enabling both
+    /// `prover_key` / intra-proof parallelism from `ark-vrf/parallel` and outer
+    /// parallelism across validators or `(validator, input)` pairs.
+    ///
+    /// Produces the exact same wire format as [`batch_generate_ring_vrf_for_validators`]:
+    /// validator-major, then input-major records of `status || signature (784 bytes)`.
+    /// Invalid metadata returns `Ok(vec![RESULT_ERR])`; cancellation returns
+    /// `Err(BatchCancelError::Cancelled)` without exposing partial output.
+    #[cfg(feature = "parallel")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn batch_generate_ring_vrf_for_validators_parallel(
+        ring_keys: &[u8],
+        prover_key_indices: &[u8],
+        secret_seeds_data: &[u8],
+        secret_seed_data_len: u32,
+        inputs_data: &[u8],
+        vrf_input_data_len: u32,
+        max_threads: Option<usize>,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<u8>, BatchCancelError> {
+        use rayon::prelude::*;
+        use std::sync::atomic::Ordering;
+
+        let is_cancelled = || {
+            cancelled
+                .map(|flag| flag.load(Ordering::Acquire))
+                .unwrap_or(false)
+        };
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        let DecodedValidatorBatch {
+            prover_key_indices,
+            secret_seeds,
+        } = match decode_validator_batch(
+            prover_key_indices,
+            secret_seeds_data,
+            secret_seed_data_len,
+        ) {
+            Ok(batch) => batch,
+            Err(_) => return Ok(vec![RESULT_ERR]),
+        };
+
+        let num_validators = prover_key_indices.len();
+        if num_validators == 0 {
+            return Ok(Vec::new());
+        }
+
+        let parsed_inputs = parse_vrf_inputs(inputs_data, vrf_input_data_len as usize);
+        let num_inputs = parsed_inputs.len();
+        if num_inputs == 0 {
+            return Ok(Vec::new());
+        }
+
+        let Some(total_records) = num_validators.checked_mul(num_inputs) else {
+            return Ok(vec![RESULT_ERR]);
+        };
+        let Some(total_bytes) = total_records.checked_mul(RING_VRF_RECORD_SIZE) else {
+            return Ok(vec![RESULT_ERR]);
+        };
+        let mut output = vec![0u8; total_bytes];
+
+        let public_keys: Vec<_> = ring_keys
+            .chunks(PUBLIC_KEY_SIZE)
+            .map(deserialize_public_key)
+            .collect();
+
+        if public_keys.is_empty()
+            || prover_key_indices
+                .iter()
+                .all(|&idx| idx >= public_keys.len())
+            || parsed_inputs.iter().all(Result::is_err)
+        {
+            fill_ring_vrf_error_records(&mut output);
+            return Ok(output);
+        }
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        let ring_size = RingSize::from_size(public_keys.len());
+        let ring_params = ring_proof_params(ring_size);
+        let valid_limit = public_keys.len().min(ring_params.max_ring_size());
+        if prover_key_indices.iter().all(|&idx| idx >= valid_limit) {
+            fill_ring_vrf_error_records(&mut output);
+            return Ok(output);
+        }
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
+            let pts: Vec<_> = public_keys.iter().map(|pk| pk.0).collect();
+            let prover_key = ring_params.prover_key(&pts);
+
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+
+            let pool_threads = rayon::current_num_threads();
+            let worker_count = pool_threads.min(total_records).max(1);
+
+            if worker_count == 1 {
+                for ((&prover_key_index, &secret_seed), validator_out) in prover_key_indices
+                    .iter()
+                    .zip(secret_seeds.iter())
+                    .zip(output.chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
+                {
+                    write_validator_records(
+                        ring_params,
+                        &prover_key,
+                        valid_limit,
+                        prover_key_index,
+                        secret_seed,
+                        &parsed_inputs,
+                        validator_out,
+                        &is_cancelled,
+                    )?;
+                }
+            } else if num_validators >= worker_count || num_inputs == 1 {
+                prover_key_indices
+                    .par_iter()
+                    .zip(secret_seeds.par_iter())
+                    .zip(output.par_chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
+                    .try_for_each(|((&prover_key_index, &secret_seed), validator_out)| {
+                        write_validator_records(
+                            ring_params,
+                            &prover_key,
+                            valid_limit,
+                            prover_key_index,
+                            secret_seed,
+                            &parsed_inputs,
+                            validator_out,
+                            &is_cancelled,
+                        )
+                    })?;
+            } else {
+                let provers = prover_key_indices
+                    .par_iter()
+                    .zip(secret_seeds.par_iter())
+                    .map(
+                        |(&prover_key_index, &secret_seed)| -> Result<Option<(Secret, RingProver)>, BatchCancelError> {
+                            if is_cancelled() {
+                                return Err(BatchCancelError::Cancelled);
+                            }
+                            if prover_key_index >= valid_limit {
+                                Ok(None)
+                            } else {
+                                let secret = Secret::from_seed(secret_seed);
+                                let prover =
+                                    ring_params.prover(prover_key.clone(), prover_key_index);
+                                Ok(Some((secret, prover)))
+                            }
+                        },
+                    )
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                output
+                    .as_chunks_mut::<RING_VRF_RECORD_SIZE>()
+                    .0
+                    .par_iter_mut()
+                    .enumerate()
+                    .try_for_each(
+                        |(record_index, record_out)| -> Result<(), BatchCancelError> {
+                            if is_cancelled() {
+                                return Err(BatchCancelError::Cancelled);
+                            }
+
+                            let validator_idx = record_index / num_inputs;
+                            let input_idx = record_index % num_inputs;
+                            match &provers[validator_idx] {
+                                Some((secret, prover)) => {
+                                    write_ring_vrf_record(
+                                        secret,
+                                        prover,
+                                        parsed_inputs[input_idx],
+                                        record_out,
+                                    );
+                                }
+                                None => {
+                                    record_out[0] = RESULT_ERR;
+                                    record_out[1..].fill(0);
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?;
+            }
+
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+
+            Ok(output)
+        })
     }
 
     /// Batch verify tickets and encode the result.
@@ -761,5 +1201,145 @@ pub mod ffi {
                 result
             }
         }
+    }
+
+    /// Parallel, cancellable batch ticket verification.
+    ///
+    /// Runs inside Rayon's shared global thread pool (or a cached bounded
+    /// sub-pool when `max_threads` is smaller than the global pool). Tickets
+    /// are prepared in bounded windows using `BatchVerifier::prepare` in
+    /// parallel, accumulated sequentially, and finalized with `batch.verify()`
+    /// (parallel MSMs via `ark-vrf/parallel`).
+    ///
+    /// Preserves the exact wire format of [`batch_verify_tickets`]:
+    /// `[RESULT_OK, entropy_0 (32B), ...]` on success and
+    /// `[RESULT_ERR, 0u8; num_tickets * 32]` on failure. Cancellation returns
+    /// `Err(BatchCancelError::Cancelled)`.
+    #[cfg(feature = "parallel")]
+    pub fn batch_verify_tickets_parallel(
+        ring_size: u32,
+        commitment: &[u8],
+        tickets_data: &[u8],
+        vrf_input_data_len: u32,
+        max_threads: Option<usize>,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<u8>, BatchCancelError> {
+        use ark_vrf::ring::BatchVerifier;
+        use rayon::prelude::*;
+        use std::sync::atomic::Ordering;
+
+        const VERIFY_PREPARE_WINDOW: usize = 64;
+
+        enum VerifyPrepError {
+            Cancelled,
+            Invalid,
+        }
+
+        let is_cancelled = || {
+            cancelled
+                .map(|flag| flag.load(Ordering::Acquire))
+                .unwrap_or(false)
+        };
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        let Some(chunk_size) = (vrf_input_data_len as usize).checked_add(RING_SIGNATURE_SIZE)
+        else {
+            return Ok(vec![RESULT_ERR]);
+        };
+        let num_tickets = tickets_data.len() / chunk_size;
+        let err_response = || {
+            let mut result = vec![RESULT_ERR];
+            result.resize(1 + num_tickets * 32, 0);
+            result
+        };
+
+        if !tickets_data.len().is_multiple_of(chunk_size) {
+            return Ok(err_response());
+        }
+
+        let Ok(commitment) = RingCommitment::deserialize_compressed_unchecked(commitment) else {
+            return Ok(err_response());
+        };
+
+        let ring_size = RingSize::from_size(ring_size as usize);
+        let ring_params = ring_proof_params(ring_size);
+
+        if is_cancelled() {
+            return Err(BatchCancelError::Cancelled);
+        }
+
+        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+
+            let verifier = build_ring_verifier_with(ring_params, commitment);
+            let mut batch = BatchVerifier::new(verifier);
+            let mut result = Vec::with_capacity(1 + num_tickets * 32);
+            result.push(RESULT_OK);
+
+            for window in tickets_data.chunks(chunk_size.saturating_mul(VERIFY_PREPARE_WINDOW)) {
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
+
+                let prepared = window
+                    .par_chunks_exact(chunk_size)
+                    .map(|chunk| {
+                        if is_cancelled() {
+                            return Err(VerifyPrepError::Cancelled);
+                        }
+
+                        let signature_bytes = &chunk[0..RING_SIGNATURE_SIZE];
+                        let vrf_input_data = &chunk[RING_SIGNATURE_SIZE..];
+                        let signature =
+                            RingVrfSignature::deserialize_compressed_unchecked(signature_bytes)
+                                .map_err(|_| VerifyPrepError::Invalid)?;
+                        let input = vrf_input_point(vrf_input_data)
+                            .map_err(|_| VerifyPrepError::Invalid)?;
+                        let output = signature.output;
+                        let entropy = copy_vrf_output_hash(output);
+                        let item = batch.prepare(input, output, &[], &signature.proof);
+                        Ok((entropy, item))
+                    })
+                    .collect::<Result<Vec<_>, VerifyPrepError>>();
+
+                match prepared {
+                    Err(VerifyPrepError::Cancelled) => return Err(BatchCancelError::Cancelled),
+                    Err(VerifyPrepError::Invalid) => {
+                        if is_cancelled() {
+                            return Err(BatchCancelError::Cancelled);
+                        }
+                        return Ok(err_response());
+                    }
+                    Ok(items) => {
+                        for (entropy, item) in items {
+                            if is_cancelled() {
+                                return Err(BatchCancelError::Cancelled);
+                            }
+                            result.extend_from_slice(&entropy);
+                            batch.push_prepared(item);
+                        }
+                    }
+                }
+            }
+
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+
+            let verified = batch.verify();
+            if is_cancelled() {
+                return Err(BatchCancelError::Cancelled);
+            }
+
+            match verified {
+                Ok(()) => Ok(result),
+                Err(_) => Ok(err_response()),
+            }
+        })
     }
 }
