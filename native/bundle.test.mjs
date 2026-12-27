@@ -632,10 +632,22 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
   mixedBatch[15 * recLen + 0] ^= 0xff;
   const truncatedBatch = validBatch.subarray(0, recLen * 2 + 17);
 
-  for (const sample of [new Uint8Array(0), validBatch, mixedBatch, truncatedBatch]) {
-    const expectedPer = new Uint8Array(ed25519.verify_ed25519(sample));
-    const expectedAll = ed25519.verify_ed25519_batch(sample);
+  // Independently verify expected outputs before comparing across sync/async/WASM backends.
+  const expectedValidPer = new Uint8Array(32).fill(1);
+  const expectedMixedPer = new Uint8Array(32).fill(1);
+  expectedMixedPer[0] = 0;
+  expectedMixedPer[15] = 0;
 
+  const samples = [
+    { data: new Uint8Array(0), expectedPer: new Uint8Array(0), expectedAll: true },
+    { data: validBatch, expectedPer: expectedValidPer, expectedAll: true },
+    { data: mixedBatch, expectedPer: expectedMixedPer, expectedAll: false },
+    { data: truncatedBatch, expectedPer: Uint8Array.of(1, 1, 0), expectedAll: false },
+  ];
+
+  for (const { data: sample, expectedPer, expectedAll } of samples) {
+    assert.deepEqual(new Uint8Array(ed25519.verify_ed25519(sample)), expectedPer);
+    assert.equal(ed25519.verify_ed25519_batch(sample), expectedAll);
     assert.deepEqual(new Uint8Array(ed25519.verifyEd25519(sample)), expectedPer);
     assert.equal(ed25519.verifyEd25519Batch(sample), expectedAll);
     assert.deepEqual(new Uint8Array(await ed25519.verifyEd25519Async(sample, { maxThreads: 2 })), expectedPer);
@@ -647,7 +659,7 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
     assert.equal(await wasmApi.verifyEd25519BatchAsync(sample), expectedAll);
   }
 
-  const expectedValid = new Uint8Array(ed25519.verify_ed25519(validBatch));
+  const expectedValid = expectedValidPer;
   for (const api of [ed25519, wasmApi]) {
     // Caller mutation isolation on both Uint8Array and Node Buffer.
     for (const wrap of [(b) => new Uint8Array(b), (b) => Buffer.from(b)]) {

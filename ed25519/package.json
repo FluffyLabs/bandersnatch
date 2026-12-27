@@ -49,7 +49,7 @@
     "build": "npm run build:wasm && npm run build:ts && npm run build:native",
     "lint": "cargo fmt --all --check -q",
     "test": "cargo test --verbose",
-    "test:native": "node --test native.test.mjs",
+    "test:native": "node --experimental-strip-types --test native.test.mjs",
     "bench:native": "node --experimental-strip-types bench.mjs"
   }
 }

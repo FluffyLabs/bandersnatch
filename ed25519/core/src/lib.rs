@@ -195,22 +195,31 @@ pub(crate) mod pool {
         pools.get_or_create(threads)
     }
 
-    /// Execute `f` on Rayon's shared global pool, or on a cached bounded
-    /// sub-pool when `max_threads` is strictly smaller than the global pool.
+    /// Execute `f` with a boolean indicating whether parallel Rayon execution should be used.
+    ///
+    /// - When `max_threads` is `None`, runs on Rayon's shared global pool (`use_parallel = true`).
+    /// - When `max_threads` is `Some(cap)`, never initializes or reads the global Rayon pool:
+    ///   caps `target` to `std::thread::available_parallelism()`, runs sequentially
+    ///   (`use_parallel = false`) if `target <= 1` or if building a bounded sub-pool fails, and
+    ///   otherwise executes inside a cached sub-pool of size `target` (`use_parallel = true`).
     pub(crate) fn run_in_pool<R: Send>(
         max_threads: Option<usize>,
-        f: impl FnOnce() -> R + Send,
+        f: impl FnOnce(bool) -> R + Send,
     ) -> R {
-        let global_threads = rayon::current_num_threads();
         if let Some(cap) = max_threads {
-            let target = cap.max(1);
-            if target < global_threads
-                && let Some(pool) = get_or_create_pool(target)
-            {
-                return pool.install(f);
+            let host_threads = std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1);
+            let target = cap.min(host_threads).max(1);
+            if target <= 1 {
+                return f(false);
             }
+            return match get_or_create_pool(target) {
+                Some(pool) => pool.install(|| f(true)),
+                None => f(false),
+            };
         }
-        f()
+        f(true)
     }
 }
 
@@ -274,39 +283,41 @@ pub mod ffi {
             return Err(BatchCancelError::Cancelled);
         }
 
-        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
-
-            let mut results = vec![0u8; chunks.len()];
-            let pool_threads = rayon::current_num_threads();
-
-            if pool_threads <= 1 || chunks.len() == 1 {
-                for (chunk, out) in chunks.iter().zip(results.iter_mut()) {
-                    if is_cancelled() {
-                        return Err(BatchCancelError::Cancelled);
-                    }
-                    *out = u8::from(verify_raw_chunk(chunk));
+        crate::pool::run_in_pool(
+            max_threads,
+            |use_parallel| -> Result<Vec<u8>, BatchCancelError> {
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
                 }
-            } else {
-                chunks.par_iter().zip(results.par_iter_mut()).try_for_each(
-                    |(chunk, out)| -> Result<(), BatchCancelError> {
+
+                let mut results = vec![0u8; chunks.len()];
+
+                if !use_parallel || chunks.len() == 1 {
+                    for (chunk, out) in chunks.iter().zip(results.iter_mut()) {
                         if is_cancelled() {
                             return Err(BatchCancelError::Cancelled);
                         }
                         *out = u8::from(verify_raw_chunk(chunk));
-                        Ok(())
-                    },
-                )?;
-            }
+                    }
+                } else {
+                    chunks.par_iter().zip(results.par_iter_mut()).try_for_each(
+                        |(chunk, out)| -> Result<(), BatchCancelError> {
+                            if is_cancelled() {
+                                return Err(BatchCancelError::Cancelled);
+                            }
+                            *out = u8::from(verify_raw_chunk(chunk));
+                            Ok(())
+                        },
+                    )?;
+                }
 
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
 
-            Ok(results)
-        })
+                Ok(results)
+            },
+        )
     }
 
     /// Parallel, cancellable all-or-nothing Ed25519 batch verification under strict ZIP-215 rules.
@@ -368,46 +379,48 @@ pub mod ffi {
             return Err(BatchCancelError::Cancelled);
         }
 
-        crate::pool::run_in_pool(max_threads, || -> Result<bool, BatchCancelError> {
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
-
-            let pool_threads = rayon::current_num_threads();
-            let outcome = if pool_threads <= 1 || chunks.len() == 1 {
-                let mut result = Ok(());
-                for chunk in &chunks {
-                    if is_cancelled() {
-                        result = Err(BatchStop::Cancelled);
-                        break;
-                    }
-                    if !verify_complete_chunk(chunk) {
-                        result = Err(BatchStop::Invalid);
-                        break;
-                    }
+        crate::pool::run_in_pool(
+            max_threads,
+            |use_parallel| -> Result<bool, BatchCancelError> {
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
                 }
-                result
-            } else {
-                chunks.par_iter().try_for_each(|chunk| {
-                    if is_cancelled() {
-                        return Err(BatchStop::Cancelled);
-                    }
-                    if !verify_complete_chunk(chunk) {
-                        return Err(BatchStop::Invalid);
-                    }
-                    Ok(())
-                })
-            };
 
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
+                let outcome = if !use_parallel || chunks.len() == 1 {
+                    let mut result = Ok(());
+                    for chunk in &chunks {
+                        if is_cancelled() {
+                            result = Err(BatchStop::Cancelled);
+                            break;
+                        }
+                        if !verify_complete_chunk(chunk) {
+                            result = Err(BatchStop::Invalid);
+                            break;
+                        }
+                    }
+                    result
+                } else {
+                    chunks.par_iter().try_for_each(|chunk| {
+                        if is_cancelled() {
+                            return Err(BatchStop::Cancelled);
+                        }
+                        if !verify_complete_chunk(chunk) {
+                            return Err(BatchStop::Invalid);
+                        }
+                        Ok(())
+                    })
+                };
 
-            match outcome {
-                Ok(()) => Ok(true),
-                Err(BatchStop::Invalid) => Ok(false),
-                Err(BatchStop::Cancelled) => Err(BatchCancelError::Cancelled),
-            }
-        })
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
+
+                match outcome {
+                    Ok(()) => Ok(true),
+                    Err(BatchStop::Invalid) => Ok(false),
+                    Err(BatchStop::Cancelled) => Err(BatchCancelError::Cancelled),
+                }
+            },
+        )
     }
 }
