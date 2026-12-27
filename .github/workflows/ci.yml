@@ -66,14 +66,24 @@ jobs:
         with:
           targets: ${{ matrix.settings.target }}
       - name: Run native crate tests
-        run: npm run test -w @typeberry/bandersnatch
+        run: |
+          npm run test -w @typeberry/bandersnatch
+          npm run test -w @typeberry/ed25519
       - name: Build
         run: npm run build:native --workspaces --if-present -- ${{ matrix.settings.target }}
       - name: Test native binding
-        run: npm run test:native -w @typeberry/bandersnatch
-      - name: Upload artifact
+        run: |
+          npm run test:native -w @typeberry/bandersnatch
+          npm run test:native -w @typeberry/ed25519
+      - name: Upload Bandersnatch artifact
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.settings.target }}
           path: bandersnatch/npm/${{ matrix.settings.package }}/*.node
+          if-no-files-found: error
+      - name: Upload Ed25519 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ed25519-bindings-${{ matrix.settings.target }}
+          path: ed25519/npm/${{ matrix.settings.package }}/*.node
           if-no-files-found: error

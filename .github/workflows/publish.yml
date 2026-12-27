@@ -61,7 +61,7 @@ jobs:
           name: wasm-build
           path: |
             bandersnatch/wasm-binding/pkg/
-            ed25519/pkg/
+            ed25519/wasm-binding/pkg/
             reed-solomon/pkg/
 
   build-native:
@@ -94,11 +94,17 @@ jobs:
           targets: ${{ matrix.settings.target }}
       - name: Build
         run: npm run build:native --workspaces --if-present -- ${{ matrix.settings.target }}
-      - name: Upload artifact
+      - name: Upload Bandersnatch artifact
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.settings.target }}
           path: bandersnatch/npm/${{ matrix.settings.package }}/*.node
+          if-no-files-found: error
+      - name: Upload Ed25519 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ed25519-bindings-${{ matrix.settings.target }}
+          path: ed25519/npm/${{ matrix.settings.package }}/*.node
           if-no-files-found: error
 
   publish:
@@ -141,6 +147,24 @@ jobs:
           name: bindings-x86_64-unknown-linux-gnu
           path: bandersnatch/npm/linux-x64-gnu/
 
+      - name: Download Ed25519 darwin-arm64 native
+        uses: actions/download-artifact@v8
+        with:
+          name: ed25519-bindings-aarch64-apple-darwin
+          path: ed25519/npm/darwin-arm64/
+
+      - name: Download Ed25519 linux-arm64-gnu native
+        uses: actions/download-artifact@v8
+        with:
+          name: ed25519-bindings-aarch64-unknown-linux-gnu
+          path: ed25519/npm/linux-arm64-gnu/
+
+      - name: Download Ed25519 linux-x64-gnu native
+        uses: actions/download-artifact@v8
+        with:
+          name: ed25519-bindings-x86_64-unknown-linux-gnu
+          path: ed25519/npm/linux-x64-gnu/
+
       - name: Build native library bundle
         run: npm run build
 
@@ -175,7 +199,10 @@ jobs:
           for (const pkgPath of [
             'bandersnatch/npm/darwin-arm64/package.json',
             'bandersnatch/npm/linux-arm64-gnu/package.json',
-            'bandersnatch/npm/linux-x64-gnu/package.json'
+            'bandersnatch/npm/linux-x64-gnu/package.json',
+            'ed25519/npm/darwin-arm64/package.json',
+            'ed25519/npm/linux-arm64-gnu/package.json',
+            'ed25519/npm/linux-x64-gnu/package.json'
           ]) {
             const pkg = JSON.parse(fs.readFileSync(pkgPath));
             if (pkg.version !== baseVersion) {
@@ -217,9 +244,12 @@ jobs:
             popd >/dev/null
           }
 
-          publish_package "bandersnatch/npm/darwin-arm64" "darwin-arm64 platform package"
-          publish_package "bandersnatch/npm/linux-arm64-gnu" "linux-arm64-gnu platform package"
-          publish_package "bandersnatch/npm/linux-x64-gnu" "linux-x64-gnu platform package"
+          publish_package "bandersnatch/npm/darwin-arm64" "bandersnatch darwin-arm64 platform package"
+          publish_package "bandersnatch/npm/linux-arm64-gnu" "bandersnatch linux-arm64-gnu platform package"
+          publish_package "bandersnatch/npm/linux-x64-gnu" "bandersnatch linux-x64-gnu platform package"
+          publish_package "ed25519/npm/darwin-arm64" "ed25519 darwin-arm64 platform package"
+          publish_package "ed25519/npm/linux-arm64-gnu" "ed25519 linux-arm64-gnu platform package"
+          publish_package "ed25519/npm/linux-x64-gnu" "ed25519 linux-x64-gnu platform package"
 
       - name: Publish main package
         working-directory: ./dist/

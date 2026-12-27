@@ -1,13 +1,55 @@
 {
   "name": "@typeberry/ed25519",
-  "version": "0.0.1",
-  "main": "./pkg/ed25519_wasm.js",
+  "version": "0.6.1",
+  "description": "Ed25519 signature verification library - auto-detects native bindings for Node.js with WASM fallback for browsers",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "type": "module",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./wasm": {
+      "import": {
+        "types": "./wasm-binding/pkg/ed25519_wasm.d.ts",
+        "default": "./wasm-binding/pkg/ed25519_wasm.js"
+      }
+    },
+    "./native": {
+      "import": {
+        "types": "./dist/native.d.ts",
+        "default": "./dist/native.js"
+      }
+    }
+  },
   "author": "Fluffy Labs",
   "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FluffyLabs/typeberry-native"
+  },
+  "engines": {
+    "node": "^22.14.0 || >=23.6.0"
+  },
+  "optionalDependencies": {
+    "@typeberry/ed25519-native-darwin-arm64": "0.6.1",
+    "@typeberry/ed25519-native-linux-arm64-gnu": "0.6.1",
+    "@typeberry/ed25519-native-linux-x64-gnu": "0.6.1"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  },
   "scripts": {
-    "build": "wasm-pack build --target web",
+    "build:wasm": "wasm-pack build wasm-binding --target web --out-dir pkg",
+    "build:native": "./build-native.sh",
+    "build:ts": "tsc",
+    "build": "npm run build:wasm && npm run build:ts && npm run build:native",
     "lint": "cargo fmt --all --check -q",
-    "test": "cargo test --verbose"
+    "test": "cargo test --verbose",
+    "test:native": "node --test native.test.mjs",
+    "bench:native": "node --experimental-strip-types bench.mjs"
   }
 }

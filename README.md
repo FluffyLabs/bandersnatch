@@ -1,12 +1,33 @@
 # Typeberry Native
 
-Rust cryptographic libraries for the typeberry JAM client, compiled to WASM for browsers and Node.js fallback, with optional native N-API bindings for Bandersnatch.
+Rust cryptographic libraries for the typeberry JAM client, compiled to WASM for browsers and Node.js fallback, with optional native N-API bindings for Bandersnatch and Ed25519.
 
 ## Sub-packages
 
 ### 1. Ed25519
 
-Ed25519 signature verification and batch verification compiled to WASM.
+Strict ZIP-215 Ed25519 signature verification and batch verification (`@typeberry/ed25519`, backed by `ed25519-consensus`), auto-loading native N-API bindings on `darwin-arm64`, `linux-arm64-gnu`, and `linux-x64-gnu`, with automatic WASM fallback in browsers and other environments.
+
+#### Async Multi-Threaded Ed25519 Verification
+
+Use `verifyEd25519Async` (per-signature `Uint8Array` of `0`/`1`) and `verifyEd25519BatchAsync` (all-or-nothing `boolean`) to run heavy verification batches off the Node.js event loop (the synchronous `verify_ed25519` / `verify_ed25519_batch` APIs remain available for compatibility). On native platforms, `ed25519-core` enables the `parallel` Cargo feature (`rayon`) and runs strict ZIP-215 individual verification across a shared global Rayon thread pool (or a bounded MRU cache of up to 4 sub-pools when `options.maxThreads` is strictly smaller than the global pool) with lock-free early exit on the first invalid signature and cooperative `AbortSignal` cancellation. WASM builds exclude `rayon` and stay single-threaded.
+
+```ts
+import { initAll, ed25519 } from "@typeberry/native";
+
+await initAll();
+
+const controller = new AbortController();
+const options = { maxThreads: 8, signal: controller.signal }; // BatchAsyncOptions
+
+const results = await ed25519.verifyEd25519Async(data, options);
+const allValid = await ed25519.verifyEd25519BatchAsync(data, options);
+```
+
+- **Wire format**: concatenated `[key (32B), signature (64B), message_length (1B), message (message_length B)]*` records.
+- **ZIP-215 batch strategy**: although `ed25519_consensus::batch::Verifier` is ZIP-215 compliant, `verifyEd25519BatchAsync` uses Rayon-parallelized individual `VerificationKey::verify` checks so verification stays 100% deterministic with zero CSPRNG dependencies, exits immediately on the first invalid record, and checks `AbortSignal` per signature.
+- **Errors & cancellation**: both async methods reject on uninitialized binding (`Error`), invalid `maxThreads < 1` (`RangeError`), or `AbortSignal` cancellation (`signal.reason` or `AbortError`).
+- **WASM fallback**: snapshots input bytes, yields once via `setTimeout(0)` (abort-aware), and runs the synchronous WASM implementation; `maxThreads` is ignored.
 
 ### 2. Reed-Solomon
 
@@ -58,9 +79,13 @@ const verified = await bandersnatch.batchVerifyTicketsAsync(
 ```bash
 npm run lint --workspaces --if-present
 npm run test -w @typeberry/bandersnatch
+npm run test -w @typeberry/ed25519
 npm run build:native -w @typeberry/bandersnatch
+npm run build:native -w @typeberry/ed25519
 npm run test:native -w @typeberry/bandersnatch
+npm run test:native -w @typeberry/ed25519
 npm run bench:native -w @typeberry/bandersnatch
+npm run bench:native -w @typeberry/ed25519
 ```
 
 Full WASM and bundle builds (`npm run build --workspaces --if-present`, `npm run build`, `npm run test:bundle`) additionally require `wasm-pack` and the `wasm32-unknown-unknown` Rust target.

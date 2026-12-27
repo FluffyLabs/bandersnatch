@@ -13,17 +13,27 @@ const packagePaths = [
   "bandersnatch/npm/darwin-arm64/package.json",
   "bandersnatch/npm/linux-arm64-gnu/package.json",
   "bandersnatch/npm/linux-x64-gnu/package.json",
+  "ed25519/package.json",
+  "ed25519/npm/darwin-arm64/package.json",
+  "ed25519/npm/linux-arm64-gnu/package.json",
+  "ed25519/npm/linux-x64-gnu/package.json",
   "native/package.json",
 ];
 const cargoManifestPaths = [
   "bandersnatch/core/Cargo.toml",
   "bandersnatch/native-binding/Cargo.toml",
   "bandersnatch/wasm-binding/Cargo.toml",
+  "ed25519/core/Cargo.toml",
+  "ed25519/native-binding/Cargo.toml",
+  "ed25519/wasm-binding/Cargo.toml",
 ];
 const nativePackages = [
   "@typeberry/bandersnatch-native-darwin-arm64",
   "@typeberry/bandersnatch-native-linux-arm64-gnu",
   "@typeberry/bandersnatch-native-linux-x64-gnu",
+  "@typeberry/ed25519-native-darwin-arm64",
+  "@typeberry/ed25519-native-linux-arm64-gnu",
+  "@typeberry/ed25519-native-linux-x64-gnu",
 ];
 
 const rootPackage = JSON.parse(await readFile("package.json", "utf8"));
@@ -85,6 +95,10 @@ const lockPackages = [
   "bandersnatch/npm/darwin-arm64",
   "bandersnatch/npm/linux-arm64-gnu",
   "bandersnatch/npm/linux-x64-gnu",
+  "ed25519",
+  "ed25519/npm/darwin-arm64",
+  "ed25519/npm/linux-arm64-gnu",
+  "ed25519/npm/linux-x64-gnu",
   "native",
 ];
 
@@ -122,25 +136,33 @@ for (const manifestPath of cargoManifestPaths) {
   await writeFile(manifestPath, manifest);
 }
 
-const cargoLockPath = "bandersnatch/Cargo.lock";
-let cargoLock = await readFile(cargoLockPath, "utf8");
+const cargoLocks = [
+  {
+    path: "bandersnatch/Cargo.lock",
+    packages: ["bandersnatch-core", "bandersnatch-native", "bandersnatch-wasm"],
+  },
+  {
+    path: "ed25519/Cargo.lock",
+    packages: ["ed25519-core", "ed25519-native", "ed25519-wasm"],
+  },
+];
 
-for (const packageName of [
-  "bandersnatch-core",
-  "bandersnatch-native",
-  "bandersnatch-wasm",
-]) {
-  const packageVersion = `name = "${packageName}"\nversion = "${currentVersion}"`;
+for (const { path: cargoLockPath, packages } of cargoLocks) {
+  let cargoLock = await readFile(cargoLockPath, "utf8");
 
-  if (!cargoLock.includes(packageVersion)) {
-    throw new Error(`Expected ${cargoLockPath} to contain ${packageVersion}`);
+  for (const packageName of packages) {
+    const packageVersion = `name = "${packageName}"\nversion = "${currentVersion}"`;
+
+    if (!cargoLock.includes(packageVersion)) {
+      throw new Error(`Expected ${cargoLockPath} to contain ${packageVersion}`);
+    }
+
+    cargoLock = cargoLock.replace(
+      packageVersion,
+      `name = "${packageName}"\nversion = "${nextVersion}"`,
+    );
   }
 
-  cargoLock = cargoLock.replace(
-    packageVersion,
-    `name = "${packageName}"\nversion = "${nextVersion}"`,
-  );
+  await writeFile(cargoLockPath, cargoLock);
 }
-
-await writeFile(cargoLockPath, cargoLock);
 process.stdout.write(nextVersion);

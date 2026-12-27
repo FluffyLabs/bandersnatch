@@ -1,15 +1,6 @@
-[package]
-name = "ed25519-wasm"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-hex = "0.4.3"
-wasm-bindgen = "0.2.130"
-ed25519-consensus = "2.1.0"
-
-[lib]
-crate-type = ["cdylib"]
+[workspace]
+members = ["core", "wasm-binding", "native-binding"]
+resolver = "3"
 
 [profile.release]
 lto = true

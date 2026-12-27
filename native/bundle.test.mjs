@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,10 @@ import bandersnatchPkg from "../bandersnatch/package.json" with { type: "json" }
 import darwin from "../bandersnatch/npm/darwin-arm64/package.json" with { type: "json" };
 import linuxArm64 from "../bandersnatch/npm/linux-arm64-gnu/package.json" with { type: "json" };
 import linuxX64 from "../bandersnatch/npm/linux-x64-gnu/package.json" with { type: "json" };
+import ed25519Pkg from "../ed25519/package.json" with { type: "json" };
+import ed25519Darwin from "../ed25519/npm/darwin-arm64/package.json" with { type: "json" };
+import ed25519LinuxArm64 from "../ed25519/npm/linux-arm64-gnu/package.json" with { type: "json" };
+import ed25519LinuxX64 from "../ed25519/npm/linux-x64-gnu/package.json" with { type: "json" };
 
 await initAll();
 
@@ -19,6 +24,12 @@ test("optional native packages use the exact release version", () => {
     assert.equal(platform.version, bundle.version);
     assert.equal(bundle.optionalDependencies[platform.name], platform.version);
     assert.equal(bandersnatchPkg.optionalDependencies[platform.name], platform.version);
+    assert.equal(workspace.optionalDependencies[platform.name], platform.version);
+  }
+  for (const platform of [ed25519Darwin, ed25519LinuxArm64, ed25519LinuxX64]) {
+    assert.equal(platform.version, bundle.version);
+    assert.equal(bundle.optionalDependencies[platform.name], platform.version);
+    assert.equal(ed25519Pkg.optionalDependencies[platform.name], platform.version);
     assert.equal(workspace.optionalDependencies[platform.name], platform.version);
   }
 });
@@ -542,7 +553,36 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
   assert.ok(verifyTicks >= 1, `Expected event-loop ticks during verification, got ${verifyTicks}`);
 });
 
+test("Ed25519 init() loads local WASM in Node without the native package", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "ed25519-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const path of [
+    "ed25519/package.json",
+    "ed25519/dist",
+    "ed25519/wasm-binding/pkg",
+    "dist",
+  ]) {
+    await cp(new URL(`../${path}`, import.meta.url), join(dir, path), { recursive: true });
+  }
+  const standalone = await import(pathToFileURL(join(dir, "ed25519/dist/index.js")));
+  const bundled = await import(pathToFileURL(join(dir, "dist/index.js")));
+  const record = Buffer.from(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a" +
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b" +
+    "00",
+    "hex",
+  );
+  for (const init of [standalone.default, bundled.ed25519.default]) {
+    const api = await init();
+    assert.equal(api.isNativeBinding(), false);
+    assert.deepEqual(new Uint8Array(api.verify_ed25519(record)), Uint8Array.of(1));
+    assert.equal(api.verify_ed25519_batch(record), true);
+  }
+});
+
 test("Ed25519 verifies the empty message from RFC 8032", () => {
+  assert.equal(ed25519.isNativeBinding(), true, ed25519.getNativeBindingError());
   const record = Buffer.from(
     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a" +
     "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
@@ -550,8 +590,143 @@ test("Ed25519 verifies the empty message from RFC 8032", () => {
     "00", "hex"
   );
   assert.equal(ed25519.verify_ed25519_batch(record), true);
+  assert.deepEqual(new Uint8Array(ed25519.verify_ed25519(record)), Uint8Array.of(1));
   record[32] ^= 1;
   assert.equal(ed25519.verify_ed25519_batch(record), false);
+  assert.deepEqual(new Uint8Array(ed25519.verify_ed25519(record)), Uint8Array.of(0));
+});
+
+test("native and WASM async Ed25519 batch verification match sync, errors, AbortSignal, and event loop", async (t) => {
+  const makeBatch = (count, msgLen = 45) => {
+    const recLen = 32 + 64 + 1 + msgLen;
+    const data = new Uint8Array(count * recLen);
+    for (let i = 0; i < count; i++) {
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const der = publicKey.export({ format: "der", type: "spki" });
+      const rawPub = der.subarray(der.length - 32);
+      const msg = new Uint8Array(msgLen);
+      for (let j = 0; j < msgLen; j++) {
+        msg[j] = (i + j) & 0xff;
+      }
+      const sig = sign(null, msg, privateKey);
+      const offset = i * recLen;
+      data.set(rawPub, offset);
+      data.set(sig, offset + 32);
+      data[offset + 96] = msgLen;
+      data.set(msg, offset + 97);
+    }
+    return { data, recLen };
+  };
+
+  const dir = await mkdtemp(join(tmpdir(), "typeberry-ed25519-async-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await cp(new URL("../dist/", import.meta.url), dir, { recursive: true });
+  const wasm = await import(pathToFileURL(join(dir, "index.js")));
+  const wasmApi = await wasm.ed25519.default();
+  assert.equal(wasmApi.isNativeBinding(), false);
+  assert.equal(ed25519.isNativeBinding(), true);
+
+  const { data: validBatch, recLen } = makeBatch(32, 45);
+  const mixedBatch = new Uint8Array(validBatch);
+  mixedBatch[0 * recLen + 32] ^= 0xff;
+  mixedBatch[15 * recLen + 0] ^= 0xff;
+  const truncatedBatch = validBatch.subarray(0, recLen * 2 + 17);
+
+  for (const sample of [new Uint8Array(0), validBatch, mixedBatch, truncatedBatch]) {
+    const expectedPer = new Uint8Array(ed25519.verify_ed25519(sample));
+    const expectedAll = ed25519.verify_ed25519_batch(sample);
+
+    assert.deepEqual(new Uint8Array(ed25519.verifyEd25519(sample)), expectedPer);
+    assert.equal(ed25519.verifyEd25519Batch(sample), expectedAll);
+    assert.deepEqual(new Uint8Array(await ed25519.verifyEd25519Async(sample, { maxThreads: 2 })), expectedPer);
+    assert.equal(await ed25519.verifyEd25519BatchAsync(sample, { maxThreads: 2 }), expectedAll);
+
+    assert.deepEqual(new Uint8Array(wasmApi.verify_ed25519(sample)), expectedPer);
+    assert.equal(wasmApi.verify_ed25519_batch(sample), expectedAll);
+    assert.deepEqual(new Uint8Array(await wasmApi.verifyEd25519Async(sample)), expectedPer);
+    assert.equal(await wasmApi.verifyEd25519BatchAsync(sample), expectedAll);
+  }
+
+  const expectedValid = new Uint8Array(ed25519.verify_ed25519(validBatch));
+  for (const api of [ed25519, wasmApi]) {
+    // Caller mutation isolation on both Uint8Array and Node Buffer.
+    for (const wrap of [(b) => new Uint8Array(b), (b) => Buffer.from(b)]) {
+      const mutPer = wrap(validBatch);
+      const mutAll = wrap(validBatch);
+      const pPer = api.verifyEd25519Async(mutPer);
+      const pAll = api.verifyEd25519BatchAsync(mutAll);
+      mutPer.fill(0xff);
+      mutAll.fill(0xff);
+      assert.deepEqual(new Uint8Array(await pPer), expectedValid);
+      assert.equal(await pAll, true);
+    }
+
+    await assert.rejects(() => api.verifyEd25519Async(validBatch, { maxThreads: 0 }), RangeError);
+    await assert.rejects(() => api.verifyEd25519BatchAsync(validBatch, { maxThreads: 0 }), RangeError);
+
+    const customReason = new Error("ed25519 abort reason");
+    const preAborted = new AbortController();
+    preAborted.abort(customReason);
+    await assert.rejects(
+      () => api.verifyEd25519Async(validBatch, { signal: preAborted.signal }),
+      (err) => err === customReason,
+    );
+    await assert.rejects(
+      () => api.verifyEd25519BatchAsync(validBatch, { signal: preAborted.signal }),
+      (err) => err === customReason,
+    );
+
+    const queuedPer = new AbortController();
+    const pPer = api.verifyEd25519Async(validBatch, { signal: queuedPer.signal });
+    queuedPer.abort();
+    await assert.rejects(() => pPer, (err) => err?.name === "AbortError");
+
+    const queuedAll = new AbortController();
+    const pAll = api.verifyEd25519BatchAsync(validBatch, { signal: queuedAll.signal });
+    queuedAll.abort();
+    await assert.rejects(() => pAll, (err) => err?.name === "AbortError");
+  }
+
+  // Caller signal.onabort handler is preserved on native completion and abort.
+  const sentinel = () => {};
+  const liveCtrl = new AbortController();
+  liveCtrl.signal.onabort = sentinel;
+  assert.equal(await ed25519.verifyEd25519BatchAsync(validBatch, { signal: liveCtrl.signal }), true);
+  assert.equal(liveCtrl.signal.onabort, sentinel);
+
+  const abortCtrl = new AbortController();
+  abortCtrl.signal.onabort = sentinel;
+  abortCtrl.abort();
+  await assert.rejects(
+    () => ed25519.verifyEd25519Async(validBatch, { signal: abortCtrl.signal }),
+    (err) => err?.name === "AbortError",
+  );
+  assert.equal(abortCtrl.signal.onabort, sentinel);
+
+  // Calling on an uninitialized module rejects cleanly.
+  const uninitDir = await mkdtemp(join(tmpdir(), "typeberry-ed25519-uninit-"));
+  t.after(() => rm(uninitDir, { recursive: true, force: true }));
+  await cp(new URL("../dist/", import.meta.url), uninitDir, { recursive: true });
+  const uninit = await import(pathToFileURL(join(uninitDir, "index.js")));
+  await assert.rejects(() => uninit.ed25519.verifyEd25519Async(validBatch), /not initialized/);
+  await assert.rejects(() => uninit.ed25519.verifyEd25519BatchAsync(validBatch), /not initialized/);
+
+  // Non-blocking event loop on native async verification.
+  const { data: base1023 } = makeBatch(1023, 45);
+  const heavy = new Uint8Array(base1023.length * 3);
+  for (let i = 0; i < 3; i++) {
+    heavy.set(base1023, i * base1023.length);
+  }
+  let ticks = 0;
+  const interval = setInterval(() => {
+    ticks++;
+  }, 5);
+  try {
+    assert.equal(await ed25519.verifyEd25519BatchAsync(heavy, { maxThreads: 1 }), true);
+  } finally {
+    clearInterval(interval);
+  }
+  assert.ok(ticks >= 1, `Expected event-loop ticks during Ed25519 verification, got ${ticks}`);
 });
 
 test("Reed-Solomon recovers original shards from parity alone", () => {

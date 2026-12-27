@@ -1,0 +1,15 @@
+[package]
+name = "ed25519-native"
+version = "0.6.1"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ed25519-core = { path = "../core", features = ["parallel"] }
+napi = { version = "3.17.0", features = ["napi10"] }
+napi-derive = "3.8.0"
+
+[build-dependencies]
+napi-build = "2.7.0"
