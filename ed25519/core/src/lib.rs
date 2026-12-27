@@ -39,20 +39,34 @@ enum RawChunk<'a> {
     Truncated,
 }
 
-/// Zero-copy framing parser for the wire format:
+/// Zero-allocation framing iterator for the wire format:
 /// `[key (32B), signature (64B), message_length (1B), message (message_length B)]*`.
 ///
 /// Matches legacy `Cursor::read_exact` semantics: a trailing truncated header or
-/// truncated message emits a single `RawChunk::Truncated` entry and stops parsing.
-fn parse_chunks(data: &[u8]) -> Vec<RawChunk<'_>> {
-    let mut chunks = Vec::new();
-    let mut offset = 0;
+/// truncated message yields a single `RawChunk::Truncated` item and terminates.
+struct ChunkIter<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
 
-    while offset < data.len() {
-        let remaining = &data[offset..];
+impl<'a> ChunkIter<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
+}
+
+impl<'a> Iterator for ChunkIter<'a> {
+    type Item = RawChunk<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.offset >= self.data.len() {
+            return None;
+        }
+
+        let remaining = &self.data[self.offset..];
         if remaining.len() < HEADER_LENGTH {
-            chunks.push(RawChunk::Truncated);
-            break;
+            self.offset = self.data.len();
+            return Some(RawChunk::Truncated);
         }
 
         let key: &[u8; KEY_LENGTH] = remaining[..KEY_LENGTH].try_into().unwrap();
@@ -64,59 +78,42 @@ fn parse_chunks(data: &[u8]) -> Vec<RawChunk<'_>> {
         let chunk_len = HEADER_LENGTH + msg_len;
 
         if remaining.len() < chunk_len {
-            chunks.push(RawChunk::Truncated);
-            break;
+            self.offset = self.data.len();
+            return Some(RawChunk::Truncated);
         }
 
         let message = &remaining[HEADER_LENGTH..chunk_len];
-        chunks.push(RawChunk::Complete(CompleteChunk {
+        self.offset += chunk_len;
+        Some(RawChunk::Complete(CompleteChunk {
             key,
             signature,
             message,
-        }));
-        offset += chunk_len;
+        }))
     }
 
-    chunks
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.data.len().saturating_sub(self.offset);
+        (0, Some(remaining.div_ceil(HEADER_LENGTH)))
+    }
 }
 
-/// Zero-copy framing parser for all-or-nothing batch verification.
+#[cfg(feature = "parallel")]
+fn parse_chunks(data: &[u8]) -> Vec<RawChunk<'_>> {
+    ChunkIter::new(data).collect()
+}
+
+/// Zero-copy framing parser for all-or-nothing parallel batch verification.
 ///
 /// Returns `None` immediately on any truncated trailing header or message,
 /// avoiding cryptographic work when the wire payload is malformed.
 #[cfg(feature = "parallel")]
 fn parse_complete_chunks(data: &[u8]) -> Option<Vec<CompleteChunk<'_>>> {
-    let mut chunks = Vec::new();
-    let mut offset = 0;
-
-    while offset < data.len() {
-        let remaining = &data[offset..];
-        if remaining.len() < HEADER_LENGTH {
-            return None;
-        }
-
-        let key: &[u8; KEY_LENGTH] = remaining[..KEY_LENGTH].try_into().unwrap();
-        let signature: &[u8; SIGNATURE_LENGTH] = remaining
-            [KEY_LENGTH..KEY_LENGTH + SIGNATURE_LENGTH]
-            .try_into()
-            .unwrap();
-        let msg_len = remaining[KEY_LENGTH + SIGNATURE_LENGTH] as usize;
-        let chunk_len = HEADER_LENGTH + msg_len;
-
-        if remaining.len() < chunk_len {
-            return None;
-        }
-
-        let message = &remaining[HEADER_LENGTH..chunk_len];
-        chunks.push(CompleteChunk {
-            key,
-            signature,
-            message,
-        });
-        offset += chunk_len;
-    }
-
-    Some(chunks)
+    ChunkIter::new(data)
+        .map(|chunk| match chunk {
+            RawChunk::Complete(complete) => Some(complete),
+            RawChunk::Truncated => None,
+        })
+        .collect()
 }
 
 #[inline]
@@ -229,9 +226,8 @@ pub mod ffi {
     /// Returns a `Vec<u8>` with `1` for each valid record and `0` for each invalid
     /// or trailing truncated record.
     pub fn verify_ed25519(data: &[u8]) -> Vec<u8> {
-        parse_chunks(data)
-            .iter()
-            .map(|chunk| u8::from(verify_raw_chunk(chunk)))
+        ChunkIter::new(data)
+            .map(|chunk| u8::from(verify_raw_chunk(&chunk)))
             .collect()
     }
 
@@ -241,39 +237,7 @@ pub mod ffi {
     /// Returns `true` for empty input or when every record is well-formed and valid,
     /// and `false` otherwise.
     pub fn verify_ed25519_batch(data: &[u8]) -> bool {
-        let mut offset = 0;
-
-        while offset < data.len() {
-            let remaining = &data[offset..];
-            if remaining.len() < HEADER_LENGTH {
-                return false;
-            }
-
-            let key: &[u8; KEY_LENGTH] = remaining[..KEY_LENGTH].try_into().unwrap();
-            let signature: &[u8; SIGNATURE_LENGTH] = remaining
-                [KEY_LENGTH..KEY_LENGTH + SIGNATURE_LENGTH]
-                .try_into()
-                .unwrap();
-            let msg_len = remaining[KEY_LENGTH + SIGNATURE_LENGTH] as usize;
-            let chunk_len = HEADER_LENGTH + msg_len;
-
-            if remaining.len() < chunk_len {
-                return false;
-            }
-
-            let chunk = CompleteChunk {
-                key,
-                signature,
-                message: &remaining[HEADER_LENGTH..chunk_len],
-            };
-            if !verify_complete_chunk(&chunk) {
-                return false;
-            }
-
-            offset += chunk_len;
-        }
-
-        true
+        ChunkIter::new(data).all(|chunk| verify_raw_chunk(&chunk))
     }
 
     /// Parallel, cancellable per-signature Ed25519 verification under strict ZIP-215 rules.

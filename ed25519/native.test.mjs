@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { availableParallelism } from "node:os";
 import { test } from "node:test";
 import { getNativePackageName, loadNativeBinding } from "./src/native.ts";
 
@@ -203,5 +205,48 @@ test("async verification does not block the event loop and supports AbortSignal 
     );
   } finally {
     clearTimeout(timerAll);
+  }
+});
+
+test("concurrent cold-start async Ed25519 verification with maxThreads does not deadlock", () => {
+  const { batch } = makeBatch(64, 45);
+  const payload = Buffer.from(batch).toString("base64");
+  const subPoolThreads = Math.max(1, Math.min(4, availableParallelism() - 1));
+  const threadCaps = [...new Set([subPoolThreads, 1, 2, 4])];
+  const nodeArgs = [...process.execArgv.filter((arg) => arg !== "--test"), "--input-type=module", "-e"];
+
+  const script = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { loadNativeBinding } from "./src/native.ts";
+    const native = await loadNativeBinding();
+    const data = Buffer.from(fs.readFileSync(0, "utf8"), "base64");
+    const maxThreads = Number(process.env.MAX_THREADS);
+    const [perA, perB, allA, allB] = await Promise.all([
+      native.verifyEd25519Async(data, maxThreads),
+      native.verifyEd25519Async(data, maxThreads),
+      native.verifyEd25519BatchAsync(data, maxThreads),
+      native.verifyEd25519BatchAsync(data, maxThreads),
+    ]);
+    assert.equal(perA.length, 64);
+    assert.equal(perB.length, 64);
+    assert.ok(perA.every((v) => v === 1));
+    assert.ok(perB.every((v) => v === 1));
+    assert.equal(allA, true);
+    assert.equal(allB, true);
+  `;
+
+  for (let trial = 0; trial < 4; trial++) {
+    const maxThreads = threadCaps[trial % threadCaps.length];
+    const res = spawnSync(process.execPath, [...nodeArgs, script], {
+      cwd: new URL(".", import.meta.url),
+      input: payload,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, MAX_THREADS: String(maxThreads) },
+    });
+    assert.equal(res.error, undefined, `trial ${trial} failed: ${res.error?.message}`);
+    assert.equal(res.signal, null, `trial ${trial} terminated by ${res.signal}\n${res.stderr}`);
+    assert.equal(res.status, 0, `trial ${trial} exited ${res.status}\n${res.stderr}`);
   }
 });

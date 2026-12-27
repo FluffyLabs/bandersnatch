@@ -661,8 +661,10 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
       assert.equal(await pAll, true);
     }
 
-    await assert.rejects(() => api.verifyEd25519Async(validBatch, { maxThreads: 0 }), RangeError);
-    await assert.rejects(() => api.verifyEd25519BatchAsync(validBatch, { maxThreads: 0 }), RangeError);
+    for (const invalidMaxThreads of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
+      await assert.rejects(() => api.verifyEd25519Async(validBatch, { maxThreads: invalidMaxThreads }), RangeError);
+      await assert.rejects(() => api.verifyEd25519BatchAsync(validBatch, { maxThreads: invalidMaxThreads }), RangeError);
+    }
 
     const customReason = new Error("ed25519 abort reason");
     const preAborted = new AbortController();
@@ -702,6 +704,15 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
     (err) => err?.name === "AbortError",
   );
   assert.equal(abortCtrl.signal.onabort, sentinel);
+
+  // Sharing a single AbortSignal across sibling native addons (bandersnatch + ed25519) succeeds.
+  const sharedCtrl = new AbortController();
+  const [sharedEd25519, sharedBandersnatch] = await Promise.all([
+    ed25519.verifyEd25519BatchAsync(validBatch, { signal: sharedCtrl.signal }),
+    bandersnatch.batchVerifyTicketsAsync(6, new Uint8Array(16), new Uint8Array(0), 36, { signal: sharedCtrl.signal }),
+  ]);
+  assert.equal(sharedEd25519, true);
+  assert.equal(sharedBandersnatch[0], 1);
 
   // Calling on an uninitialized module rejects cleanly.
   const uninitDir = await mkdtemp(join(tmpdir(), "typeberry-ed25519-uninit-"));

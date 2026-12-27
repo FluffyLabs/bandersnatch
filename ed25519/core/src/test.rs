@@ -83,6 +83,28 @@ mod tests {
         assert_eq!(verify_ed25519(&zip215_small_order), vec![1]);
         assert!(verify_ed25519_batch(&zip215_small_order));
 
+        // ZIP-215 accepts non-canonical point encodings of y = 1:
+        // (1) non-canonical field encoding y = 1 + p = 2^255 - 18
+        let mut non_canonical_y = [0xffu8; 32];
+        non_canonical_y[0] = 238;
+        non_canonical_y[31] = 127;
+        // (2) canonical y = 1 with non-canonical sign bit set
+        let mut non_canonical_sign_bit = [0u8; 32];
+        non_canonical_sign_bit[0] = 1;
+        non_canonical_sign_bit[31] = 128;
+
+        for point in [non_canonical_y, non_canonical_sign_bit] {
+            let mut non_canonical_rec = Vec::new();
+            let mut sig_nc = [0u8; 64];
+            sig_nc[..32].copy_from_slice(&point);
+            non_canonical_rec.extend_from_slice(&point);
+            non_canonical_rec.extend_from_slice(&sig_nc);
+            non_canonical_rec.push(5);
+            non_canonical_rec.extend_from_slice(b"Zcash");
+            assert_eq!(verify_ed25519(&non_canonical_rec), vec![1]);
+            assert!(verify_ed25519_batch(&non_canonical_rec));
+        }
+
         // ZIP-215 rejects non-canonical s >= l (l = 2^252 + 27742317777372353535851937790883648493).
         let mut non_canonical_s = zip215_small_order.clone();
         // Set s = l (little-endian: ed d3 f5 5c 1a 63 12 58 d6 9c f7 a2 de f9 de 14 00..00 10)
@@ -148,6 +170,15 @@ mod tests {
         let batch_16 = make_batch(16, 45);
         assert_eq!(verify_ed25519(&batch_16), vec![1u8; 16]);
         assert!(verify_ed25519_batch(&batch_16));
+
+        // Mixed variable-length messages in a single batch (0B, 1B, 45B, 255B)
+        let mut var_len_batch = Vec::new();
+        for (idx, len) in [0usize, 1, 45, 255].into_iter().enumerate() {
+            let msg = vec![(idx as u8).wrapping_add(1); len];
+            var_len_batch.extend_from_slice(&make_record(200 + idx as u32, &msg));
+        }
+        assert_eq!(verify_ed25519(&var_len_batch), vec![1, 1, 1, 1]);
+        assert!(verify_ed25519_batch(&var_len_batch));
     }
 
     #[cfg(feature = "parallel")]
@@ -209,10 +240,17 @@ mod tests {
         let mut valid_plus_trunc_msg = r0.clone();
         valid_plus_trunc_msg.extend_from_slice(&r0[..r0.len() - 2]);
 
+        let mut var_len_batch = Vec::new();
+        for (idx, len) in [0usize, 1, 45, 255].into_iter().enumerate() {
+            let msg = vec![(idx as u8).wrapping_add(1); len];
+            var_len_batch.extend_from_slice(&make_record(300 + idx as u32, &msg));
+        }
+
         let cases: &[&[u8]] = &[
             &[],
             &r0,
             &mixed,
+            &var_len_batch,
             &r0[..10],
             &r0[..r0.len() - 1],
             &valid_plus_trunc_header,
