@@ -7,6 +7,7 @@ type WasmBindingType = typeof WasmBinding;
 let wasmBinding: WasmBindingType | null = null;
 let nativeBinding: NativeBinding | null = null;
 let nativeBindingError: string | null = null;
+let initPromise: Promise<BandersnatchApi> | null = null;
 
 function isNode(): boolean {
   return (
@@ -147,14 +148,25 @@ export default async function init(options?: InitOptions): Promise<BandersnatchA
     return createApi();
   }
 
-  const native = await loadNativeBinding();
-  if (native) {
-    nativeBinding = native;
-    return createApi();
+  if (initPromise !== null) {
+    return initPromise;
   }
 
-  wasmBinding = await loadWasmBinding(options?.module_or_path);
-  return createApi();
+  initPromise = (async () => {
+    const native = await loadNativeBinding();
+    if (native) {
+      nativeBinding = native;
+      return createApi();
+    }
+
+    wasmBinding = await loadWasmBinding(options?.module_or_path);
+    return createApi();
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
+
+  return initPromise;
 }
 
 /**
@@ -404,8 +416,9 @@ async function withBridgedAbortSignal<T>(
   signal: AbortSignal | undefined,
   invoke: (internalSignal?: AbortSignal) => Promise<T>
 ): Promise<T> {
-  // Bridge through an ephemeral controller so napi-rs does not overwrite
-  // caller-owned `signal.onabort` or retain references in its AbortSignalStack.
+  // Bridge through an ephemeral controller so:
+  // 1. napi-rs does not overwrite caller-owned `signal.onabort` or retain references in its AbortSignalStack.
+  // 2. Callers can share one `AbortSignal` across sibling native addons (e.g. bandersnatch + ed25519).
   let internalController: AbortController | undefined;
   let onAbort: (() => void) | undefined;
   if (signal) {
@@ -415,7 +428,11 @@ async function withBridgedAbortSignal<T>(
   }
 
   try {
-    return await invoke(internalController?.signal);
+    const result = await invoke(internalController?.signal);
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    return result;
   } catch (err) {
     if (signal?.aborted) {
       throw createAbortError(signal);

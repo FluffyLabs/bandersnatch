@@ -288,19 +288,21 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
         ),
       RangeError,
     );
-    await assert.rejects(
-      () =>
-        api.batchGenerateRingVrfForValidatorsAsync(
-          fx.ringKeys,
-          fx.indices,
-          fx.secretSeedsData,
-          SEED_LEN,
-          fx.inputsData,
-          INPUT_LEN,
-          { maxThreads: 0 },
-        ),
-      RangeError,
-    );
+    for (const invalidMaxThreads of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
+      await assert.rejects(
+        () =>
+          api.batchGenerateRingVrfForValidatorsAsync(
+            fx.ringKeys,
+            fx.indices,
+            fx.secretSeedsData,
+            SEED_LEN,
+            fx.inputsData,
+            INPUT_LEN,
+            { maxThreads: invalidMaxThreads },
+          ),
+        RangeError,
+      );
+    }
 
     const customReason = new Error("custom abort reason");
     const preAborted = new AbortController();
@@ -480,10 +482,12 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
       assert.deepEqual(new Uint8Array(await pendingVerify), new Uint8Array(verifyNativeSync));
     }
 
-    await assert.rejects(
-      () => api.batchVerifyTicketsAsync(6, commitment, ticketsData, INPUT_LEN, { maxThreads: 0 }),
-      RangeError,
-    );
+    for (const invalidMaxThreads of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
+      await assert.rejects(
+        () => api.batchVerifyTicketsAsync(6, commitment, ticketsData, INPUT_LEN, { maxThreads: invalidMaxThreads }),
+        RangeError,
+      );
+    }
 
     const customReason = new Error("verify abort reason");
     const preAbortedVerify = new AbortController();
