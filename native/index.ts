@@ -7,7 +7,7 @@ import bandersnatchWasm from "../bandersnatch/wasm-binding/pkg/bandersnatch_wasm
 import ed25519Init from "@typeberry/ed25519";
 import ed25519Wasm from "../ed25519/wasm-binding/pkg/ed25519_wasm_bg.wasm";
 import reedSolomonInit from "@typeberry/reed-solomon";
-import reedSolomonWasm from "../reed-solomon/pkg/reed_solomon_wasm_bg.wasm";
+import reedSolomonWasm from "../reed-solomon/wasm-binding/pkg/reed_solomon_wasm_bg.wasm";
 
 
 export async function initAll(): Promise<void> {

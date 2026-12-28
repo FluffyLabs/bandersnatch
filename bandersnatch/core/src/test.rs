@@ -962,7 +962,7 @@ mod tests {
     #[test]
     fn should_bound_cached_rayon_pools_with_lru_eviction() {
         let max = crate::pool::MAX_CACHED_POOLS;
-        let mut cache = crate::pool::PoolCache::new(max);
+        let mut cache = crate::pool::PoolCache::new(max, "bandersnatch-test");
         for size in 1..=(max + 2) {
             assert!(cache.get_or_create(size).is_some());
             assert!(cache.len() <= max);

@@ -1,0 +1,32 @@
+{
+  "name": "@typeberry/reed-solomon-native-linux-arm64-gnu",
+  "version": "0.6.1",
+  "description": "Native Node.js bindings for Reed-Solomon erasure coding - linux-arm64-gnu platform",
+  "main": "./reed-solomon.linux-arm64-gnu.node",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "author": "Fluffy Labs",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FluffyLabs/typeberry-native"
+  },
+  "engines": {
+    "node": "^22.14.0 || >=23.6.0"
+  },
+  "files": [
+    "reed-solomon.linux-arm64-gnu.node"
+  ],
+  "scripts": {
+    "build": "true",
+    "lint": "true",
+    "test": "true"
+  }
+}

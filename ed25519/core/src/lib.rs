@@ -135,91 +135,17 @@ fn verify_raw_chunk(chunk: &RawChunk<'_>) -> bool {
 
 #[cfg(feature = "parallel")]
 pub(crate) mod pool {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use typeberry_native_pool::BoundedPoolCache;
+    #[cfg(test)]
+    pub(crate) use typeberry_native_pool::{MAX_CACHED_POOLS, PoolCache};
 
-    pub(crate) const MAX_CACHED_POOLS: usize = 4;
+    static CACHE: BoundedPoolCache = BoundedPoolCache::new("ed25519");
 
-    pub(crate) struct PoolCache {
-        entries: Vec<(usize, Arc<rayon::ThreadPool>)>,
-        max_entries: usize,
-    }
-
-    impl PoolCache {
-        pub(crate) fn new(max_entries: usize) -> Self {
-            Self {
-                entries: Vec::new(),
-                max_entries,
-            }
-        }
-
-        pub(crate) fn get_or_create(&mut self, threads: usize) -> Option<Arc<rayon::ThreadPool>> {
-            if let Some(pos) = self.entries.iter().position(|(size, _)| *size == threads) {
-                let entry = self.entries.remove(pos);
-                let pool = Arc::clone(&entry.1);
-                self.entries.insert(0, entry);
-                return Some(pool);
-            }
-
-            let built = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(move |idx| format!("ed25519-{threads}-{idx}"))
-                .build()
-                .ok()?;
-            let pool = Arc::new(built);
-            self.entries.insert(0, (threads, Arc::clone(&pool)));
-            if self.entries.len() > self.max_entries {
-                self.entries.pop();
-            }
-            Some(pool)
-        }
-
-        #[cfg(test)]
-        pub(crate) fn len(&self) -> usize {
-            self.entries.len()
-        }
-
-        #[cfg(test)]
-        pub(crate) fn sizes(&self) -> Vec<usize> {
-            self.entries.iter().map(|(size, _)| *size).collect()
-        }
-    }
-
-    static CACHED_POOLS: OnceLock<Mutex<PoolCache>> = OnceLock::new();
-
-    fn cache() -> &'static Mutex<PoolCache> {
-        CACHED_POOLS.get_or_init(|| Mutex::new(PoolCache::new(MAX_CACHED_POOLS)))
-    }
-
-    pub(crate) fn get_or_create_pool(threads: usize) -> Option<Arc<rayon::ThreadPool>> {
-        let mut pools = cache().lock().ok()?;
-        pools.get_or_create(threads)
-    }
-
-    /// Execute `f` with a boolean indicating whether parallel Rayon execution should be used.
-    ///
-    /// - When `max_threads` is `None`, runs on Rayon's shared global pool (`use_parallel = true`).
-    /// - When `max_threads` is `Some(cap)`, never initializes or reads the global Rayon pool:
-    ///   caps `target` to `std::thread::available_parallelism()`, runs sequentially
-    ///   (`use_parallel = false`) if `target <= 1` or if building a bounded sub-pool fails, and
-    ///   otherwise executes inside a cached sub-pool of size `target` (`use_parallel = true`).
     pub(crate) fn run_in_pool<R: Send>(
         max_threads: Option<usize>,
         f: impl FnOnce(bool) -> R + Send,
     ) -> R {
-        if let Some(cap) = max_threads {
-            let host_threads = std::thread::available_parallelism()
-                .map(usize::from)
-                .unwrap_or(1);
-            let target = cap.min(host_threads).max(1);
-            if target <= 1 {
-                return f(false);
-            }
-            return match get_or_create_pool(target) {
-                Some(pool) => pool.install(|| f(true)),
-                None => f(false),
-            };
-        }
-        f(true)
+        CACHE.run_in_pool_or_sequential(max_threads, f)
     }
 }
 

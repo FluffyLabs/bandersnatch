@@ -1,6 +1,6 @@
 # Typeberry Native
 
-Rust cryptographic libraries for the typeberry JAM client, compiled to WASM for browsers and Node.js fallback, with optional native N-API bindings for Bandersnatch and Ed25519.
+Rust cryptographic libraries for the typeberry JAM client, compiled to WASM for browsers and Node.js fallback, with optional native N-API bindings for Bandersnatch, Ed25519, and Reed-Solomon.
 
 ## Sub-packages
 
@@ -31,7 +31,9 @@ const allValid = await ed25519.verifyEd25519BatchAsync(data, options);
 
 ### 2. Reed-Solomon
 
-Reed-Solomon erasure-coding encoder and decoder compiled to WASM.
+Reed-Solomon erasure-coding encoder and decoder (`@typeberry/reed-solomon`, backed by `reed-solomon-simd`), auto-loading hardware-SIMD native N-API bindings (AVX2/SSSE3 on x86_64, NEON on aarch64) on `darwin-arm64`, `linux-arm64-gnu`, and `linux-x64-gnu`, with automatic WASM fallback in browsers and other environments.
+
+Use `encodeAsync` and `decodeAsync` with `{ signal? }` to run large erasure-coding workloads (e.g. JAM 342→681 shards) off the Node.js event loop while preserving synchronous `encode` / `decode` and `ShardsCollection` compatibility.
 
 ### 3. Bandersnatch
 
@@ -78,14 +80,19 @@ const verified = await bandersnatch.batchVerifyTicketsAsync(
 
 ```bash
 npm run lint --workspaces --if-present
+cargo test --manifest-path common/pool/Cargo.toml
 npm run test -w @typeberry/bandersnatch
 npm run test -w @typeberry/ed25519
+npm run test -w @typeberry/reed-solomon
 npm run build:native -w @typeberry/bandersnatch
 npm run build:native -w @typeberry/ed25519
+npm run build:native -w @typeberry/reed-solomon
 npm run test:native -w @typeberry/bandersnatch
 npm run test:native -w @typeberry/ed25519
+npm run test:native -w @typeberry/reed-solomon
 npm run bench:native -w @typeberry/bandersnatch
 npm run bench:native -w @typeberry/ed25519
+npm run bench:native -w @typeberry/reed-solomon
 ```
 
 Full WASM and bundle builds (`npm run build --workspaces --if-present`, `npm run build`, `npm run test:bundle`) additionally require `wasm-pack` and the `wasm32-unknown-unknown` Rust target.
