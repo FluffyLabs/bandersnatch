@@ -410,8 +410,9 @@ pub(crate) mod pool {
     /// Capped calls determine `target` from `std::thread::available_parallelism()` and
     /// run inside a dedicated sub-pool (including `target == 1`, so `ark-vrf/parallel`
     /// inner tasks stay confined to the cap) without initializing or reading the global
-    /// Rayon pool. If building a sub-pool fails, `f(false)` runs sequentially on the
-    /// caller thread instead of falling back to the global pool.
+    /// Rayon pool on the normal path. If building the sub-pool fails, `f(false)` runs
+    /// outer loops sequentially on the caller thread (note: inner `ark-vrf/parallel`
+    /// calls may still fall back to Rayon's global pool on that rare error path).
     pub(crate) fn run_in_pool<R: Send>(
         max_threads: Option<usize>,
         f: impl FnOnce(bool) -> R + Send,
