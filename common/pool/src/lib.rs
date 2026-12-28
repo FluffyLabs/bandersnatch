@@ -91,11 +91,12 @@ impl BoundedPoolCache {
     /// Execute `f` with a boolean indicating whether parallel Rayon execution should be used.
     ///
     /// - When `max_threads` is `None`, runs on Rayon's shared global pool (`use_parallel = true`).
-    /// - When `max_threads` is `Some(cap)`, never initializes or reads the global Rayon pool:
-    ///   clamps `target` to `std::thread::available_parallelism()`, installs into a cached
-    ///   sub-pool of size `target` (including `target == 1`, keeping nested Rayon tasks inside
-    ///   dependencies confined to the cap), or runs sequentially (`use_parallel = false`) if
-    ///   building the sub-pool fails.
+    /// - When `max_threads` is `Some(cap)`, never initializes or reads the global Rayon pool
+    ///   on the normal path: clamps `target` to `std::thread::available_parallelism()` and
+    ///   installs into a cached sub-pool of size `target` (including `target == 1`, keeping
+    ///   nested Rayon tasks inside dependencies confined to the cap). If building the sub-pool
+    ///   fails, `f(false)` disables outer parallelism on the caller thread (note: dependencies
+    ///   with internal Rayon calls may still touch the global pool on that rare error path).
     pub fn run_in_pool<R: Send>(
         &self,
         max_threads: Option<usize>,
