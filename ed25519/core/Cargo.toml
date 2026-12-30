@@ -1,0 +1,15 @@
+[package]
+name = "ed25519-core"
+version = "0.6.1"
+edition = "2024"
+
+[dependencies]
+ed25519-consensus = "2.1.0"
+rayon = { version = "1.12", optional = true }
+
+[dev-dependencies]
+hex = "0.4.3"
+
+[features]
+default = []
+parallel = ["dep:rayon"]

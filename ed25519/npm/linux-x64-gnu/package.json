@@ -1,0 +1,32 @@
+{
+  "name": "@typeberry/ed25519-native-linux-x64-gnu",
+  "version": "0.6.1",
+  "description": "Native Node.js bindings for Ed25519 verification - linux-x64-gnu platform",
+  "main": "./ed25519.linux-x64-gnu.node",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "author": "Fluffy Labs",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FluffyLabs/typeberry-native"
+  },
+  "engines": {
+    "node": "^22.14.0 || >=23.6.0"
+  },
+  "files": [
+    "ed25519.linux-x64-gnu.node"
+  ],
+  "scripts": {
+    "build": "true",
+    "lint": "true",
+    "test": "true"
+  }
+}

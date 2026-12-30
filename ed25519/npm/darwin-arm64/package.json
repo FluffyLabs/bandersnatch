@@ -1,0 +1,29 @@
+{
+  "name": "@typeberry/ed25519-native-darwin-arm64",
+  "version": "0.6.1",
+  "description": "Native Node.js bindings for Ed25519 verification - darwin-arm64 platform",
+  "main": "./ed25519.darwin-arm64.node",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "author": "Fluffy Labs",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FluffyLabs/typeberry-native"
+  },
+  "engines": {
+    "node": "^22.14.0 || >=23.6.0"
+  },
+  "files": [
+    "ed25519.darwin-arm64.node"
+  ],
+  "scripts": {
+    "build": "true",
+    "lint": "true",
+    "test": "true"
+  }
+}

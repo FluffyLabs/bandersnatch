@@ -23,7 +23,10 @@
   "optionalDependencies": {
     "@typeberry/bandersnatch-native-darwin-arm64": "0.6.1",
     "@typeberry/bandersnatch-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.6.1"
+    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.6.1",
+    "@typeberry/ed25519-native-darwin-arm64": "0.6.1",
+    "@typeberry/ed25519-native-linux-arm64-gnu": "0.6.1",
+    "@typeberry/ed25519-native-linux-x64-gnu": "0.6.1"
   },
   "devDependencies": {
     "@rollup/plugin-wasm": "^6.3.0",

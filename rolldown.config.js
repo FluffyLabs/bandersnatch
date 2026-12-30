@@ -12,11 +12,14 @@ function resolveLocalPackages() {
       if (id === './local-wasm.js' && importer === resolve('./bandersnatch/src/index.ts')) {
         return resolve('./bandersnatch/wasm-binding/pkg/bandersnatch_wasm_bg.wasm');
       }
+      if (id === './local-wasm.js' && importer === resolve('./ed25519/src/index.ts')) {
+        return resolve('./ed25519/wasm-binding/pkg/ed25519_wasm_bg.wasm');
+      }
       if (id === '@typeberry/bandersnatch') {
         return resolve('./bandersnatch/src/index.ts');
       }
       if (id === '@typeberry/ed25519') {
-        return resolve('./ed25519/pkg/ed25519_wasm.js');
+        return resolve('./ed25519/src/index.ts');
       }
       if (id === '@typeberry/reed-solomon') {
         return resolve('./reed-solomon/pkg/reed_solomon_wasm.js');
