@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "ed25519-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "ed25519-consensus",
  "hex",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "ed25519-native"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "ed25519-core",
  "napi",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "ed25519-wasm"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "ed25519-core",
  "wasm-bindgen",

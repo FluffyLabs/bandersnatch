@@ -282,14 +282,14 @@ checksum = "08ad765b21a08b1a8e5cdce052719188a23772bcbefb3c439f0baaf62c56ceac"
 
 [[package]]
 name = "reed-solomon-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "reed-solomon-simd",
 ]
 
 [[package]]
 name = "reed-solomon-native"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "reed-solomon-wasm"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "js-sys",
  "reed-solomon-core",

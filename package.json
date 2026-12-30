@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/native-workspace",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Native libraries for typeberry.",
   "workspaces": [
     "bandersnatch",
@@ -21,15 +21,15 @@
   "author": "Fluffy Labs",
   "license": "MPL-2.0",
   "optionalDependencies": {
-    "@typeberry/bandersnatch-native-darwin-arm64": "0.6.1",
-    "@typeberry/bandersnatch-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.6.1",
-    "@typeberry/ed25519-native-darwin-arm64": "0.6.1",
-    "@typeberry/ed25519-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/ed25519-native-linux-x64-gnu": "0.6.1",
-    "@typeberry/reed-solomon-native-darwin-arm64": "0.6.1",
-    "@typeberry/reed-solomon-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/reed-solomon-native-linux-x64-gnu": "0.6.1"
+    "@typeberry/bandersnatch-native-darwin-arm64": "0.7.0",
+    "@typeberry/bandersnatch-native-linux-arm64-gnu": "0.7.0",
+    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.7.0",
+    "@typeberry/ed25519-native-darwin-arm64": "0.7.0",
+    "@typeberry/ed25519-native-linux-arm64-gnu": "0.7.0",
+    "@typeberry/ed25519-native-linux-x64-gnu": "0.7.0",
+    "@typeberry/reed-solomon-native-darwin-arm64": "0.7.0",
+    "@typeberry/reed-solomon-native-linux-arm64-gnu": "0.7.0",
+    "@typeberry/reed-solomon-native-linux-x64-gnu": "0.7.0"
   },
   "devDependencies": {
     "@rollup/plugin-wasm": "^6.3.0",

@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/reed-solomon-native-darwin-arm64",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Native Node.js bindings for Reed-Solomon erasure coding - darwin-arm64 platform",
   "main": "./reed-solomon.darwin-arm64.node",
   "os": [
