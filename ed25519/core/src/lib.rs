@@ -177,10 +177,12 @@ pub mod ffi {
 
     /// Parallel, cancellable per-signature Ed25519 verification under strict ZIP-215 rules.
     ///
-    /// Runs on Rayon's shared global thread pool (or a cached bounded sub-pool
-    /// when `max_threads` is strictly smaller than the global pool). Produces
-    /// byte-for-byte identical output to [`verify_ed25519`]. Cancellation returns
-    /// `Err(BatchCancelError::Cancelled)` without exposing partial results.
+    /// Runs on Rayon's shared global thread pool when `max_threads` is `None`,
+    /// or inside a cached bounded sub-pool clamped to `available_parallelism()`
+    /// when `max_threads` is `Some(_)` (running sequentially without spawning a
+    /// pool when clamped to `1`). Produces byte-for-byte identical output to
+    /// [`verify_ed25519`]. Cancellation returns `Err(BatchCancelError::Cancelled)`
+    /// without exposing partial results.
     #[cfg(feature = "parallel")]
     pub fn verify_ed25519_parallel(
         data: &[u8],

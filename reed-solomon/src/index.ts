@@ -358,10 +358,12 @@ export function decode(
 /**
  * Asynchronously encode original shards into `recoveryCount` recovery shards.
  *
- * Runs off the Node.js event loop via N-API `AsyncTask` with hardware SIMD on
- * native platforms, and yields once via `setTimeout(0)` before invoking WASM
- * in browsers or unsupported environments. Snapshots input bytes at invocation
- * time and supports cooperative `AbortSignal` cancellation.
+ * On native platforms, runs off the Node.js event loop via N-API `AsyncTask`
+ * with hardware SIMD. On the WASM fallback (browsers or unsupported Node.js
+ * targets), yields once via `setTimeout(0)` and then runs the synchronous WASM
+ * codec on the event loop (so large workloads may still block it). Snapshots
+ * input bytes at invocation time and supports cooperative `AbortSignal`
+ * cancellation.
  */
 export async function encodeAsync(
   recoveryCount: number,
@@ -407,10 +409,12 @@ export async function encodeAsync(
  * Asynchronously recover missing original shards from any combination of original
  * and recovery shards.
  *
- * Runs off the Node.js event loop via N-API `AsyncTask` with hardware SIMD on
- * native platforms, and yields once via `setTimeout(0)` before invoking WASM
- * in browsers or unsupported environments. Snapshots input bytes at invocation
- * time and supports cooperative `AbortSignal` cancellation.
+ * On native platforms, runs off the Node.js event loop via N-API `AsyncTask`
+ * with hardware SIMD. On the WASM fallback (browsers or unsupported Node.js
+ * targets), yields once via `setTimeout(0)` and then runs the synchronous WASM
+ * codec on the event loop (so large workloads may still block it). Snapshots
+ * input bytes at invocation time and supports cooperative `AbortSignal`
+ * cancellation.
  */
 export async function decodeAsync(
   originalCount: number,

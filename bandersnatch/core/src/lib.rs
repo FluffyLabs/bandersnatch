@@ -891,10 +891,11 @@ pub mod ffi {
 
     /// Parallel, cancellable multi-validator batch ring VRF generation.
     ///
-    /// Runs on Rayon's shared global thread pool (or a cached bounded sub-pool
-    /// when `max_threads` is smaller than the global pool), enabling both
-    /// `prover_key` / intra-proof parallelism from `ark-vrf/parallel` and outer
-    /// parallelism across validators or `(validator, input)` pairs.
+    /// Runs on Rayon's shared global thread pool when `max_threads` is `None`,
+    /// or inside a cached bounded sub-pool clamped to `available_parallelism()`
+    /// when `max_threads` is `Some(_)`, enabling both `prover_key` / intra-proof
+    /// parallelism from `ark-vrf/parallel` and outer parallelism across validators
+    /// or `(validator, input)` pairs.
     ///
     /// Produces the exact same wire format as [`batch_generate_ring_vrf_for_validators`]:
     /// validator-major, then input-major records of `status || signature (784 bytes)`.
@@ -1147,11 +1148,11 @@ pub mod ffi {
 
     /// Parallel, cancellable batch ticket verification.
     ///
-    /// Runs inside Rayon's shared global thread pool (or a cached bounded
-    /// sub-pool when `max_threads` is smaller than the global pool). Tickets
-    /// are prepared in bounded windows using `BatchVerifier::prepare` in
-    /// parallel, accumulated sequentially, and finalized with `batch.verify()`
-    /// (parallel MSMs via `ark-vrf/parallel`).
+    /// Runs inside Rayon's shared global thread pool when `max_threads` is `None`,
+    /// or inside a cached bounded sub-pool clamped to `available_parallelism()`
+    /// when `max_threads` is `Some(_)`. Tickets are prepared in bounded windows
+    /// using `BatchVerifier::prepare` in parallel, accumulated sequentially, and
+    /// finalized with `batch.verify()` (parallel MSMs via `ark-vrf/parallel`).
     ///
     /// Preserves the exact wire format of [`batch_verify_tickets`]:
     /// `[RESULT_OK, entropy_0 (32B), ...]` on success and

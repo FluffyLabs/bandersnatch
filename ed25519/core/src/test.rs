@@ -113,6 +113,43 @@ mod tests {
         non_canonical_s[64..96].copy_from_slice(&l_le);
         assert_eq!(verify_ed25519(&non_canonical_s), vec![0]);
         assert!(!verify_ed25519_batch(&non_canonical_s));
+
+        #[cfg(feature = "parallel")]
+        {
+            use crate::ffi::{verify_ed25519_batch_parallel, verify_ed25519_parallel};
+
+            for max_threads in [None, Some(1), Some(2)] {
+                assert_eq!(
+                    verify_ed25519_parallel(&zip215_small_order, max_threads, None).unwrap(),
+                    vec![1]
+                );
+                assert!(
+                    verify_ed25519_batch_parallel(&zip215_small_order, max_threads, None).unwrap()
+                );
+                assert_eq!(
+                    verify_ed25519_parallel(&non_canonical_s, max_threads, None).unwrap(),
+                    vec![0]
+                );
+                assert!(
+                    !verify_ed25519_batch_parallel(&non_canonical_s, max_threads, None).unwrap()
+                );
+            }
+
+            let mut combined_nc = Vec::new();
+            for point in [non_canonical_y, non_canonical_sign_bit] {
+                let mut sig_nc = [0u8; 64];
+                sig_nc[..32].copy_from_slice(&point);
+                combined_nc.extend_from_slice(&point);
+                combined_nc.extend_from_slice(&sig_nc);
+                combined_nc.push(5);
+                combined_nc.extend_from_slice(b"Zcash");
+            }
+            assert_eq!(
+                verify_ed25519_parallel(&combined_nc, Some(2), None).unwrap(),
+                vec![1, 1]
+            );
+            assert!(verify_ed25519_batch_parallel(&combined_nc, Some(2), None).unwrap());
+        }
     }
 
     #[test]
@@ -301,6 +338,28 @@ mod tests {
             verify_ed25519_batch_parallel(&[0xaa; 10], Some(2), Some(&cancelled)),
             Err(BatchCancelError::Cancelled)
         );
+
+        // Mid-batch cancellation flipped from another thread aborts in-flight verification.
+        let heavy = make_batch(1023, 45);
+        for mode in ["per-sig", "batch"] {
+            let mid_cancel = std::sync::Arc::new(AtomicBool::new(false));
+            let trigger = std::sync::Arc::clone(&mid_cancel);
+            let handle = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                trigger.store(true, std::sync::atomic::Ordering::Release);
+            });
+            let res = if mode == "per-sig" {
+                verify_ed25519_parallel(&heavy, Some(1), Some(&mid_cancel)).map(|_| ())
+            } else {
+                verify_ed25519_batch_parallel(&heavy, Some(1), Some(&mid_cancel)).map(|_| ())
+            };
+            handle.join().unwrap();
+            assert_eq!(
+                res,
+                Err(BatchCancelError::Cancelled),
+                "expected mid-batch cancellation for {mode}"
+            );
+        }
     }
 
     #[cfg(feature = "parallel")]

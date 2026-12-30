@@ -173,6 +173,66 @@ mod tests {
                 got: 1
             })
         );
+
+        // Odd shard size is rejected by reed-solomon-simd without panicking.
+        let odd_shard = RsShardsCollection::try_new(63, vec![1; 3 * 63], None).unwrap();
+        assert!(matches!(
+            rs_encode(2, &odd_shard, None),
+            Err(CoreError::Codec(_))
+        ));
+
+        // Duplicate original shard index, out-of-range recovery index, and too few shards.
+        let dup_indices =
+            RsShardsCollection::try_new(64, vec![1; 3 * 64], Some(vec![0, 0, 1])).unwrap();
+        assert!(matches!(
+            rs_decode(3, 5, &dup_indices, None),
+            Err(CoreError::Codec(_))
+        ));
+
+        let oob_index =
+            RsShardsCollection::try_new(64, vec![1; 3 * 64], Some(vec![0, 1, 99])).unwrap();
+        assert!(matches!(
+            rs_decode(3, 5, &oob_index, None),
+            Err(CoreError::Codec(_))
+        ));
+
+        let too_few = RsShardsCollection::try_new(64, vec![1; 2 * 64], Some(vec![0, 1])).unwrap();
+        assert!(matches!(
+            rs_decode(3, 5, &too_few, None),
+            Err(CoreError::Codec(_))
+        ));
+    }
+
+    #[test]
+    fn should_decode_when_all_originals_present_and_with_mixed_shards() {
+        let recovery_count = 5;
+        let encoded = test_data(recovery_count);
+
+        // All 3 original shards already present -> 0 missing shards restored.
+        let mut all_orig = Vec::with_capacity(3 * SHARD);
+        all_orig.extend([1u8; SHARD]);
+        all_orig.extend([2u8; SHARD]);
+        all_orig.extend([3u8; SHARD]);
+        let all_orig_col = RsShardsCollection::try_new(SHARD as u16, all_orig, None).unwrap();
+        let restored_none = rs_decode(3, recovery_count, &all_orig_col, None).unwrap();
+        assert_eq!(restored_none.length, 0);
+        assert!(restored_none.data.is_empty());
+
+        // 2 original shards + 1 recovery shard -> restores only the single missing shard (index 1).
+        let mut mixed_data = Vec::with_capacity(3 * SHARD);
+        mixed_data.extend([1u8; SHARD]);
+        mixed_data.extend([3u8; SHARD]);
+        mixed_data.extend(encoded.chunk_at(2));
+        let mixed_col = RsShardsCollection::try_new(
+            SHARD as u16,
+            mixed_data,
+            Some(vec![0, 2, encoded.chunk_index_at(2)]),
+        )
+        .unwrap();
+        let restored_one = rs_decode(3, recovery_count, &mixed_col, None).unwrap();
+        assert_eq!(restored_one.length, 1);
+        assert_eq!(restored_one.chunk_index_at(0), 1);
+        assert_eq!(restored_one.chunk_at(0), &[2u8; SHARD]);
     }
 
     #[test]

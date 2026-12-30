@@ -100,8 +100,31 @@ test("native async isolates mutated buffers, handles subarrays, validates errors
   assert.throws(() => native.encode(5, 0, data));
   assert.throws(() => native.encode(5, 64, data.subarray(0, 65)));
   assert.throws(() => native.encode(5, 128, data, encodeIndicesLe([1, 0, 2, 3, 4, 5])));
+  assert.throws(() => native.encode(5, 63, makeShards(6, 63))); // odd shard size
+  assert.throws(() => native.decode(6, 10, 128, data, new Uint8Array([0, 1, 2]))); // odd indices byte length
+  assert.throws(() => native.decode(6, 10, 128, data, encodeIndicesLe([0, 0, 1, 2, 3, 4]))); // duplicate index
   await assert.rejects(() => native.encodeAsync(5, 0, data));
   await assert.rejects(() => native.decodeAsync(6, 10, 128, data.subarray(0, 128), encodeIndicesLe([0])));
+
+  // Concurrent overlapping encodeAsync and decodeAsync calls via Promise.all
+  const [encA, encB, decA, decB] = await Promise.all([
+    native.encodeAsync(10, 128, data),
+    native.encodeAsync(10, 128, data),
+    native.decodeAsync(6, 10, 128, expected.data.subarray(0, 6 * 128), expected.indices.subarray(0, 6 * 2)),
+    native.decodeAsync(6, 10, 128, expected.data.subarray(0, 6 * 128), expected.indices.subarray(0, 6 * 2)),
+  ]);
+  assert.deepEqual(new Uint8Array(encA.data), new Uint8Array(expected.data));
+  assert.deepEqual(new Uint8Array(encB.data), new Uint8Array(expected.data));
+  assert.deepEqual(new Uint8Array(decA.data), data);
+  assert.deepEqual(new Uint8Array(decB.data), data);
+
+  // Mixed original + recovery decode (only 1 missing shard restored)
+  const mixedData = new Uint8Array(6 * 128);
+  mixedData.set(data.subarray(0, 5 * 128), 0); // original shards 0..4
+  mixedData.set(expected.data.subarray(0, 128), 5 * 128); // recovery shard 6
+  const mixedRes = await native.decodeAsync(6, 10, 128, mixedData, encodeIndicesLe([0, 1, 2, 3, 4, 6]));
+  assert.deepEqual(decodeIndicesLe(mixedRes.indices), Uint16Array.from([5]));
+  assert.deepEqual(new Uint8Array(mixedRes.data), data.subarray(5 * 128, 6 * 128));
 
   // Pre-aborted AbortSignal
   const preAborted = new AbortController();

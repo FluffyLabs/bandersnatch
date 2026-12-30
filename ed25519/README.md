@@ -4,10 +4,10 @@ Strict ZIP-215 Ed25519 signature verification (`ed25519-consensus`) with optiona
 
 ## Architecture
 
-- `core/` (`ed25519-core`): pure Rust ZIP-215 verification + zero-copy wire framing (`ChunkIter`), with an opt-in `parallel` feature (`rayon` + bounded MRU sub-pool cache).
-- `wasm-binding/` (`ed25519-wasm`): `wasm-bindgen` cdylib built without `parallel` (zero `rayon` / native deps).
+- `core/` (`ed25519-core`): pure Rust ZIP-215 verification + zero-allocation wire framing (`ChunkIter`), with an opt-in `parallel` feature (`rayon` + `common/pool`).
+- `wasm-binding/` (`ed25519-wasm`): `wasm-bindgen` cdylib built without `parallel` (zero `rayon` / native pool deps).
 - `native-binding/` (`ed25519-native`): `napi-rs` cdylib enabling `ed25519-core/parallel` and exposing sync + off-event-loop `AsyncTask` bindings.
-- `src/`: TypeScript wrapper auto-loading the platform `.node` package with WASM fallback and ephemeral `AbortController` bridging (safe when sharing one `AbortSignal` across sibling native addons).
+- `src/`: TypeScript wrapper auto-loading the platform `.node` package with WASM fallback, concurrency-safe `init()`, and ephemeral `AbortController` bridging (safe when sharing one `AbortSignal` across sibling native addons).
 - `npm/<platform>/`: per-platform optional npm packages published alongside `@typeberry/native`.
 
 ## Wire Format
@@ -20,10 +20,11 @@ Concatenated records of:
 
 ## API
 
+- `init(options?)`, `isInitialized()`, `isNativeBinding()`, `getNativeBindingError()` — initialization and backend inspection.
 - `verify_ed25519(data)` / `verifyEd25519(data)` — synchronous per-signature verification returning `Uint8Array` (`1` = valid, `0` = invalid or trailing truncated record).
 - `verify_ed25519_batch(data)` / `verifyEd25519Batch(data)` — synchronous all-or-nothing batch verification returning `boolean`.
-- `verifyEd25519Async(data, { maxThreads?, signal? })` — async multi-threaded per-signature verification off the Node.js event loop (WASM fallback snapshots input and yields once via `setTimeout(0)`).
-- `verifyEd25519BatchAsync(data, { maxThreads?, signal? })` — async multi-threaded all-or-nothing verification with lock-free early exit and cooperative `AbortSignal` cancellation.
+- `verifyEd25519Async(data, { maxThreads?, signal? })` — async multi-threaded per-signature verification off the Node.js event loop on native platforms (WASM fallback snapshots inputs, yields once via `setTimeout(0)`, and runs synchronously on the event loop; `maxThreads` is ignored).
+- `verifyEd25519BatchAsync(data, { maxThreads?, signal? })` — async multi-threaded all-or-nothing verification off the Node.js event loop on native platforms with lock-free early exit and cooperative `AbortSignal` cancellation (same WASM fallback semantics).
 
 ## Development
 

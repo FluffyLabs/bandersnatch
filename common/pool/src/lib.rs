@@ -167,19 +167,84 @@ mod tests {
     fn should_execute_capped_and_uncapped_work() {
         static CACHE: BoundedPoolCache = BoundedPoolCache::new("unit");
 
-        let seq = CACHE.run_in_pool_or_sequential(Some(1), |use_parallel| use_parallel);
-        assert!(!seq);
+        let seq_1 = CACHE.run_in_pool_or_sequential(Some(1), |use_parallel| use_parallel);
+        assert!(!seq_1);
+
+        // Zero cap clamps safely to 1 without panicking.
+        let seq_0 = CACHE.run_in_pool_or_sequential(Some(0), |use_parallel| use_parallel);
+        assert!(!seq_0);
 
         let confined_1 = CACHE.run_in_pool(Some(1), |use_parallel| {
             assert!(use_parallel);
+            assert_eq!(rayon::current_num_threads(), 1);
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            (rayon::current_num_threads(), name)
+        });
+        assert_eq!(confined_1.0, 1);
+        assert!(
+            confined_1.1.starts_with("unit-1-"),
+            "expected named sub-pool thread, got {}",
+            confined_1.1
+        );
+
+        let confined_0 = CACHE.run_in_pool(Some(0), |use_parallel| {
+            assert!(use_parallel);
             rayon::current_num_threads()
         });
-        assert_eq!(confined_1, 1);
+        assert_eq!(confined_0, 1);
+
+        // Oversized cap clamps to available_parallelism() rather than attempting to spawn usize::MAX threads.
+        let host = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1);
+        let clamped_max = CACHE.run_in_pool(Some(usize::MAX), |use_parallel| {
+            assert!(use_parallel);
+            rayon::current_num_threads()
+        });
+        assert_eq!(clamped_max, host);
+
+        if host >= 2 {
+            let (used_par, threads, name) =
+                CACHE.run_in_pool_or_sequential(Some(2), |use_parallel| {
+                    let name = std::thread::current().name().unwrap_or("").to_string();
+                    (use_parallel, rayon::current_num_threads(), name)
+                });
+            assert!(used_par);
+            assert_eq!(threads, 2);
+            assert!(
+                name.starts_with("unit-2-"),
+                "expected named sub-pool thread, got {name}"
+            );
+        }
 
         let uncapped = CACHE.run_in_pool(None, |use_parallel| {
             assert!(use_parallel);
             rayon::current_num_threads()
         });
         assert!(uncapped >= 1);
+    }
+
+    #[test]
+    fn should_handle_concurrent_pool_requests_across_evicting_caps() {
+        use std::sync::{Arc, Barrier};
+
+        static CONCURRENT_CACHE: BoundedPoolCache = BoundedPoolCache::new("conc");
+        let caps = [1usize, 2, 3, 4, 5, 6];
+        let barrier = Arc::new(Barrier::new(caps.len() * 2));
+
+        std::thread::scope(|s| {
+            for i in 0..(caps.len() * 2) {
+                let barrier = Arc::clone(&barrier);
+                let cap = caps[i % caps.len()];
+                s.spawn(move || {
+                    barrier.wait();
+                    let threads = CONCURRENT_CACHE.run_in_pool(Some(cap), |use_parallel| {
+                        assert!(use_parallel);
+                        rayon::current_num_threads()
+                    });
+                    assert!(threads >= 1 && threads <= cap);
+                });
+            }
+        });
     }
 }
