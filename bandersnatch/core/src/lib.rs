@@ -404,22 +404,30 @@ pub(crate) mod pool {
         pools.get_or_create(threads)
     }
 
-    /// Execute `f` on Rayon's shared global pool, or on a cached bounded
-    /// sub-pool when `max_threads` is strictly smaller than the global pool.
+    /// Execute `f` on Rayon's shared global pool (`max_threads == None`), or inside
+    /// a cached bounded sub-pool when `max_threads` is `Some(cap)`.
+    ///
+    /// Capped calls determine `target` from `std::thread::available_parallelism()` and
+    /// run inside a dedicated sub-pool (including `target == 1`, so `ark-vrf/parallel`
+    /// inner tasks stay confined to the cap) without initializing or reading the global
+    /// Rayon pool on the normal path. If building the sub-pool fails, `f(false)` runs
+    /// outer loops sequentially on the caller thread (note: inner `ark-vrf/parallel`
+    /// calls may still fall back to Rayon's global pool on that rare error path).
     pub(crate) fn run_in_pool<R: Send>(
         max_threads: Option<usize>,
-        f: impl FnOnce() -> R + Send,
+        f: impl FnOnce(bool) -> R + Send,
     ) -> R {
-        let global_threads = rayon::current_num_threads();
         if let Some(cap) = max_threads {
-            let target = cap.max(1);
-            if target < global_threads
-                && let Some(pool) = get_or_create_pool(target)
-            {
-                return pool.install(f);
-            }
+            let host_threads = std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1);
+            let target = cap.min(host_threads).max(1);
+            return match get_or_create_pool(target) {
+                Some(pool) => pool.install(|| f(true)),
+                None => f(false),
+            };
         }
-        f()
+        f(true)
     }
 }
 
@@ -1052,40 +1060,29 @@ pub mod ffi {
             return Err(BatchCancelError::Cancelled);
         }
 
-        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
-            let pts: Vec<_> = public_keys.iter().map(|pk| pk.0).collect();
-            let prover_key = ring_params.prover_key(&pts);
+        crate::pool::run_in_pool(
+            max_threads,
+            |use_parallel| -> Result<Vec<u8>, BatchCancelError> {
+                let pts: Vec<_> = public_keys.iter().map(|pk| pk.0).collect();
+                let prover_key = ring_params.prover_key(&pts);
 
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
-
-            let pool_threads = rayon::current_num_threads();
-            let worker_count = pool_threads.min(total_records).max(1);
-
-            if worker_count == 1 {
-                for ((&prover_key_index, &secret_seed), validator_out) in prover_key_indices
-                    .iter()
-                    .zip(secret_seeds.iter())
-                    .zip(output.chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
-                {
-                    write_validator_records(
-                        ring_params,
-                        &prover_key,
-                        valid_limit,
-                        prover_key_index,
-                        secret_seed,
-                        &parsed_inputs,
-                        validator_out,
-                        &is_cancelled,
-                    )?;
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
                 }
-            } else if num_validators >= worker_count || num_inputs == 1 {
-                prover_key_indices
-                    .par_iter()
-                    .zip(secret_seeds.par_iter())
-                    .zip(output.par_chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
-                    .try_for_each(|((&prover_key_index, &secret_seed), validator_out)| {
+
+                let pool_threads = if use_parallel {
+                    rayon::current_num_threads()
+                } else {
+                    1
+                };
+                let worker_count = pool_threads.min(total_records).max(1);
+
+                if worker_count == 1 {
+                    for ((&prover_key_index, &secret_seed), validator_out) in prover_key_indices
+                        .iter()
+                        .zip(secret_seeds.iter())
+                        .zip(output.chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
+                    {
                         write_validator_records(
                             ring_params,
                             &prover_key,
@@ -1095,10 +1092,27 @@ pub mod ffi {
                             &parsed_inputs,
                             validator_out,
                             &is_cancelled,
-                        )
-                    })?;
-            } else {
-                let provers = prover_key_indices
+                        )?;
+                    }
+                } else if num_validators >= worker_count || num_inputs == 1 {
+                    prover_key_indices
+                        .par_iter()
+                        .zip(secret_seeds.par_iter())
+                        .zip(output.par_chunks_exact_mut(num_inputs * RING_VRF_RECORD_SIZE))
+                        .try_for_each(|((&prover_key_index, &secret_seed), validator_out)| {
+                            write_validator_records(
+                                ring_params,
+                                &prover_key,
+                                valid_limit,
+                                prover_key_index,
+                                secret_seed,
+                                &parsed_inputs,
+                                validator_out,
+                                &is_cancelled,
+                            )
+                        })?;
+                } else {
+                    let provers = prover_key_indices
                     .par_iter()
                     .zip(secret_seeds.par_iter())
                     .map(
@@ -1118,44 +1132,45 @@ pub mod ffi {
                     )
                     .collect::<Result<Vec<_>, _>>()?;
 
-                output
-                    .as_chunks_mut::<RING_VRF_RECORD_SIZE>()
-                    .0
-                    .par_iter_mut()
-                    .enumerate()
-                    .try_for_each(
-                        |(record_index, record_out)| -> Result<(), BatchCancelError> {
-                            if is_cancelled() {
-                                return Err(BatchCancelError::Cancelled);
-                            }
-
-                            let validator_idx = record_index / num_inputs;
-                            let input_idx = record_index % num_inputs;
-                            match &provers[validator_idx] {
-                                Some((secret, prover)) => {
-                                    write_ring_vrf_record(
-                                        secret,
-                                        prover,
-                                        parsed_inputs[input_idx],
-                                        record_out,
-                                    );
+                    output
+                        .as_chunks_mut::<RING_VRF_RECORD_SIZE>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .try_for_each(
+                            |(record_index, record_out)| -> Result<(), BatchCancelError> {
+                                if is_cancelled() {
+                                    return Err(BatchCancelError::Cancelled);
                                 }
-                                None => {
-                                    record_out[0] = RESULT_ERR;
-                                    record_out[1..].fill(0);
+
+                                let validator_idx = record_index / num_inputs;
+                                let input_idx = record_index % num_inputs;
+                                match &provers[validator_idx] {
+                                    Some((secret, prover)) => {
+                                        write_ring_vrf_record(
+                                            secret,
+                                            prover,
+                                            parsed_inputs[input_idx],
+                                            record_out,
+                                        );
+                                    }
+                                    None => {
+                                        record_out[0] = RESULT_ERR;
+                                        record_out[1..].fill(0);
+                                    }
                                 }
-                            }
-                            Ok(())
-                        },
-                    )?;
-            }
+                                Ok(())
+                            },
+                        )?;
+                }
 
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
 
-            Ok(output)
-        })
+                Ok(output)
+            },
+        )
     }
 
     /// Batch verify tickets and encode the result.
@@ -1271,24 +1286,25 @@ pub mod ffi {
             return Err(BatchCancelError::Cancelled);
         }
 
-        crate::pool::run_in_pool(max_threads, || -> Result<Vec<u8>, BatchCancelError> {
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
-
-            let verifier = build_ring_verifier_with(ring_params, commitment);
-            let mut batch = BatchVerifier::new(verifier);
-            let mut result = Vec::with_capacity(1 + num_tickets * 32);
-            result.push(RESULT_OK);
-
-            for window in tickets_data.chunks(chunk_size.saturating_mul(VERIFY_PREPARE_WINDOW)) {
+        crate::pool::run_in_pool(
+            max_threads,
+            |use_parallel| -> Result<Vec<u8>, BatchCancelError> {
                 if is_cancelled() {
                     return Err(BatchCancelError::Cancelled);
                 }
 
-                let prepared = window
-                    .par_chunks_exact(chunk_size)
-                    .map(|chunk| {
+                let verifier = build_ring_verifier_with(ring_params, commitment);
+                let mut batch = BatchVerifier::new(verifier);
+                let mut result = Vec::with_capacity(1 + num_tickets * 32);
+                result.push(RESULT_OK);
+
+                for window in tickets_data.chunks(chunk_size.saturating_mul(VERIFY_PREPARE_WINDOW))
+                {
+                    if is_cancelled() {
+                        return Err(BatchCancelError::Cancelled);
+                    }
+
+                    let prepare_chunk = |chunk: &[u8]| {
                         if is_cancelled() {
                             return Err(VerifyPrepError::Cancelled);
                         }
@@ -1304,42 +1320,54 @@ pub mod ffi {
                         let entropy = copy_vrf_output_hash(output);
                         let item = batch.prepare(input, output, &[], &signature.proof);
                         Ok((entropy, item))
-                    })
-                    .collect::<Result<Vec<_>, VerifyPrepError>>();
+                    };
 
-                match prepared {
-                    Err(VerifyPrepError::Cancelled) => return Err(BatchCancelError::Cancelled),
-                    Err(VerifyPrepError::Invalid) => {
-                        if is_cancelled() {
-                            return Err(BatchCancelError::Cancelled);
-                        }
-                        return Ok(err_response());
-                    }
-                    Ok(items) => {
-                        for (entropy, item) in items {
+                    let prepared = if use_parallel {
+                        window
+                            .par_chunks_exact(chunk_size)
+                            .map(prepare_chunk)
+                            .collect::<Result<Vec<_>, VerifyPrepError>>()
+                    } else {
+                        window
+                            .chunks_exact(chunk_size)
+                            .map(prepare_chunk)
+                            .collect::<Result<Vec<_>, VerifyPrepError>>()
+                    };
+
+                    match prepared {
+                        Err(VerifyPrepError::Cancelled) => return Err(BatchCancelError::Cancelled),
+                        Err(VerifyPrepError::Invalid) => {
                             if is_cancelled() {
                                 return Err(BatchCancelError::Cancelled);
                             }
-                            result.extend_from_slice(&entropy);
-                            batch.push_prepared(item);
+                            return Ok(err_response());
+                        }
+                        Ok(items) => {
+                            for (entropy, item) in items {
+                                if is_cancelled() {
+                                    return Err(BatchCancelError::Cancelled);
+                                }
+                                result.extend_from_slice(&entropy);
+                                batch.push_prepared(item);
+                            }
                         }
                     }
                 }
-            }
 
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
 
-            let verified = batch.verify();
-            if is_cancelled() {
-                return Err(BatchCancelError::Cancelled);
-            }
+                let verified = batch.verify();
+                if is_cancelled() {
+                    return Err(BatchCancelError::Cancelled);
+                }
 
-            match verified {
-                Ok(()) => Ok(result),
-                Err(_) => Ok(err_response()),
-            }
-        })
+                match verified {
+                    Ok(()) => Ok(result),
+                    Err(_) => Ok(err_response()),
+                }
+            },
+        )
     }
 }
