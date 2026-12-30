@@ -62,7 +62,7 @@ jobs:
           path: |
             bandersnatch/wasm-binding/pkg/
             ed25519/wasm-binding/pkg/
-            reed-solomon/pkg/
+            reed-solomon/wasm-binding/pkg/
 
   build-native:
     needs: verify-source
@@ -105,6 +105,12 @@ jobs:
         with:
           name: ed25519-bindings-${{ matrix.settings.target }}
           path: ed25519/npm/${{ matrix.settings.package }}/*.node
+          if-no-files-found: error
+      - name: Upload Reed-Solomon artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: reed-solomon-bindings-${{ matrix.settings.target }}
+          path: reed-solomon/npm/${{ matrix.settings.package }}/*.node
           if-no-files-found: error
 
   publish:
@@ -165,6 +171,24 @@ jobs:
           name: ed25519-bindings-x86_64-unknown-linux-gnu
           path: ed25519/npm/linux-x64-gnu/
 
+      - name: Download Reed-Solomon darwin-arm64 native
+        uses: actions/download-artifact@v8
+        with:
+          name: reed-solomon-bindings-aarch64-apple-darwin
+          path: reed-solomon/npm/darwin-arm64/
+
+      - name: Download Reed-Solomon linux-arm64-gnu native
+        uses: actions/download-artifact@v8
+        with:
+          name: reed-solomon-bindings-aarch64-unknown-linux-gnu
+          path: reed-solomon/npm/linux-arm64-gnu/
+
+      - name: Download Reed-Solomon linux-x64-gnu native
+        uses: actions/download-artifact@v8
+        with:
+          name: reed-solomon-bindings-x86_64-unknown-linux-gnu
+          path: reed-solomon/npm/linux-x64-gnu/
+
       - name: Build native library bundle
         run: npm run build
 
@@ -202,7 +226,10 @@ jobs:
             'bandersnatch/npm/linux-x64-gnu/package.json',
             'ed25519/npm/darwin-arm64/package.json',
             'ed25519/npm/linux-arm64-gnu/package.json',
-            'ed25519/npm/linux-x64-gnu/package.json'
+            'ed25519/npm/linux-x64-gnu/package.json',
+            'reed-solomon/npm/darwin-arm64/package.json',
+            'reed-solomon/npm/linux-arm64-gnu/package.json',
+            'reed-solomon/npm/linux-x64-gnu/package.json'
           ]) {
             const pkg = JSON.parse(fs.readFileSync(pkgPath));
             if (pkg.version !== baseVersion) {
@@ -250,6 +277,9 @@ jobs:
           publish_package "ed25519/npm/darwin-arm64" "ed25519 darwin-arm64 platform package"
           publish_package "ed25519/npm/linux-arm64-gnu" "ed25519 linux-arm64-gnu platform package"
           publish_package "ed25519/npm/linux-x64-gnu" "ed25519 linux-x64-gnu platform package"
+          publish_package "reed-solomon/npm/darwin-arm64" "reed-solomon darwin-arm64 platform package"
+          publish_package "reed-solomon/npm/linux-arm64-gnu" "reed-solomon linux-arm64-gnu platform package"
+          publish_package "reed-solomon/npm/linux-x64-gnu" "reed-solomon linux-x64-gnu platform package"
 
       - name: Publish main package
         working-directory: ./dist/

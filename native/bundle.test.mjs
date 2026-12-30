@@ -16,6 +16,10 @@ import ed25519Pkg from "../ed25519/package.json" with { type: "json" };
 import ed25519Darwin from "../ed25519/npm/darwin-arm64/package.json" with { type: "json" };
 import ed25519LinuxArm64 from "../ed25519/npm/linux-arm64-gnu/package.json" with { type: "json" };
 import ed25519LinuxX64 from "../ed25519/npm/linux-x64-gnu/package.json" with { type: "json" };
+import reedSolomonPkg from "../reed-solomon/package.json" with { type: "json" };
+import reedSolomonDarwin from "../reed-solomon/npm/darwin-arm64/package.json" with { type: "json" };
+import reedSolomonLinuxArm64 from "../reed-solomon/npm/linux-arm64-gnu/package.json" with { type: "json" };
+import reedSolomonLinuxX64 from "../reed-solomon/npm/linux-x64-gnu/package.json" with { type: "json" };
 
 await initAll();
 
@@ -30,6 +34,12 @@ test("optional native packages use the exact release version", () => {
     assert.equal(platform.version, bundle.version);
     assert.equal(bundle.optionalDependencies[platform.name], platform.version);
     assert.equal(ed25519Pkg.optionalDependencies[platform.name], platform.version);
+    assert.equal(workspace.optionalDependencies[platform.name], platform.version);
+  }
+  for (const platform of [reedSolomonDarwin, reedSolomonLinuxArm64, reedSolomonLinuxX64]) {
+    assert.equal(platform.version, bundle.version);
+    assert.equal(bundle.optionalDependencies[platform.name], platform.version);
+    assert.equal(reedSolomonPkg.optionalDependencies[platform.name], platform.version);
     assert.equal(workspace.optionalDependencies[platform.name], platform.version);
   }
 });
@@ -517,6 +527,13 @@ test("native and WASM async multi-validator batch Ring VRF match sync output and
     () => uninit.bandersnatch.batchVerifyTicketsAsync(6, commitment, ticketsData, INPUT_LEN),
     /not initialized/,
   );
+  const [bsInitA, bsInitB] = await Promise.all([
+    uninit.bandersnatch.default(),
+    uninit.bandersnatch.default(),
+  ]);
+  assert.equal(bsInitA.isNativeBinding(), false);
+  assert.equal(bsInitB.isNativeBinding(), false);
+  assert.equal(uninit.bandersnatch.isInitialized(), true);
 
   // Non-blocking event loop on native async full-ring verification.
   const verifyShardIndices = Array.from({ length: 64 }, (_, i) => i);
@@ -730,13 +747,22 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
   assert.equal(sharedEd25519, true);
   assert.equal(sharedBandersnatch[0], 1);
 
-  // Calling on an uninitialized module rejects cleanly.
+  // Calling on an uninitialized module throws on sync, rejects on async, and concurrent init() is idempotent.
   const uninitDir = await mkdtemp(join(tmpdir(), "typeberry-ed25519-uninit-"));
   t.after(() => rm(uninitDir, { recursive: true, force: true }));
   await cp(new URL("../dist/", import.meta.url), uninitDir, { recursive: true });
   const uninit = await import(pathToFileURL(join(uninitDir, "index.js")));
+  assert.throws(() => uninit.ed25519.verify_ed25519(validBatch), /not initialized/);
+  assert.throws(() => uninit.ed25519.verify_ed25519_batch(validBatch), /not initialized/);
   await assert.rejects(() => uninit.ed25519.verifyEd25519Async(validBatch), /not initialized/);
   await assert.rejects(() => uninit.ed25519.verifyEd25519BatchAsync(validBatch), /not initialized/);
+  const [edInitA, edInitB] = await Promise.all([
+    uninit.ed25519.default(),
+    uninit.ed25519.default(),
+  ]);
+  assert.equal(edInitA.isNativeBinding(), false);
+  assert.equal(edInitB.isNativeBinding(), false);
+  assert.equal(uninit.ed25519.isInitialized(), true);
 
   // Non-blocking event loop on native async verification.
   const { data: base1023 } = makeBatch(1023, 45);
@@ -756,11 +782,180 @@ test("native and WASM async Ed25519 batch verification match sync, errors, Abort
   assert.ok(ticks >= 1, `Expected event-loop ticks during Ed25519 verification, got ${ticks}`);
 });
 
-test("Reed-Solomon recovers original shards from parity alone", () => {
-  const { ShardsCollection, encode, decode } = reedSolomon;
+test("Reed-Solomon init() loads local WASM in Node without the native package", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "reed-solomon-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const path of [
+    "reed-solomon/package.json",
+    "reed-solomon/dist",
+    "reed-solomon/wasm-binding/pkg",
+    "dist",
+  ]) {
+    await cp(new URL(`../${path}`, import.meta.url), join(dir, path), { recursive: true });
+  }
+  const standalone = await import(pathToFileURL(join(dir, "reed-solomon/dist/index.js")));
+  const bundled = await import(pathToFileURL(join(dir, "dist/index.js")));
+  const data = Uint8Array.from({ length: 3 * 64 }, (_, i) => i);
+  for (const init of [standalone.default, bundled.reedSolomon.default]) {
+    const api = await init();
+    assert.equal(api.isNativeBinding(), false);
+    const parity = api.encode(5, new api.ShardsCollection(64, data));
+    const indices = parity.take_indices();
+    const restored = api.decode(3, 5, new api.ShardsCollection(64, parity.take_data(), indices));
+    assert.deepEqual(restored.take_data(), data);
+  }
+});
+
+test("Reed-Solomon recovers original shards across native and WASM sync/async, AbortSignal, and event loop", async (t) => {
+  assert.equal(reedSolomon.isNativeBinding(), true, reedSolomon.getNativeBindingError());
+  const { ShardsCollection, encode, decode, encodeAsync, decodeAsync } = reedSolomon;
   const data = Uint8Array.from({ length: 3 * 64 }, (_, i) => i);
   const parity = encode(5, new ShardsCollection(64, data));
   const indices = parity.take_indices();
-  const restored = decode(3, 5, new ShardsCollection(64, parity.take_data(), indices));
+  const parityData = parity.take_data();
+  const restored = decode(3, 5, new ShardsCollection(64, parityData, indices));
   assert.deepEqual(restored.take_data(), data);
+
+  const dir = await mkdtemp(join(tmpdir(), "typeberry-rs-async-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await cp(new URL("../dist/", import.meta.url), dir, { recursive: true });
+  const wasm = await import(pathToFileURL(join(dir, "index.js")));
+  const wasmApi = await wasm.reedSolomon.default();
+  assert.equal(wasmApi.isNativeBinding(), false);
+
+  for (const api of [reedSolomon, wasmApi]) {
+    const encAsync = await api.encodeAsync(5, new api.ShardsCollection(64, data));
+    const encIndices = encAsync.take_indices();
+    const encData = encAsync.take_data();
+    assert.deepEqual(encIndices, indices);
+    assert.deepEqual(encData, parityData);
+
+    const decAsync = await api.decodeAsync(3, 5, new api.ShardsCollection(64, encData, encIndices));
+    assert.deepEqual(decAsync.take_data(), data);
+
+    // Mutation isolation on Uint8Array and Buffer.
+    for (const wrap of [(b) => new Uint8Array(b), (b) => Buffer.from(b)]) {
+      const mutData = wrap(data);
+      const pending = api.encodeAsync(5, new api.ShardsCollection(64, mutData));
+      mutData.fill(0xff);
+      assert.deepEqual((await pending).take_data(), parityData);
+    }
+
+    // Pre-aborted and queued AbortSignal.
+    const customReason = new Error("rs abort reason");
+    const preAborted = new AbortController();
+    preAborted.abort(customReason);
+    await assert.rejects(
+      () => api.encodeAsync(5, new api.ShardsCollection(64, data), { signal: preAborted.signal }),
+      (err) => err === customReason,
+    );
+    await assert.rejects(
+      () => api.decodeAsync(3, 5, new api.ShardsCollection(64, parityData, indices), { signal: preAborted.signal }),
+      (err) => err === customReason,
+    );
+
+    const queued = new AbortController();
+    const pendingAbort = api.encodeAsync(5, new api.ShardsCollection(64, data), { signal: queued.signal });
+    queued.abort();
+    await assert.rejects(() => pendingAbort, (err) => err?.name === "AbortError");
+
+    // ShardsCollection validation, double-take, and free() semantics.
+    assert.throws(() => new api.ShardsCollection(0, data), RangeError);
+    assert.throws(() => new api.ShardsCollection(-2, data), RangeError);
+    assert.throws(() => new api.ShardsCollection(0x1_0000, data), RangeError);
+    assert.throws(() => new api.ShardsCollection(64, data.subarray(0, 65)), RangeError);
+    assert.throws(() => new api.ShardsCollection(64, data, Uint16Array.from([0])), RangeError);
+
+    const consumable = new api.ShardsCollection(64, data, Uint16Array.from([0, 1, 2]));
+    assert.deepEqual(consumable.take_indices(), Uint16Array.from([0, 1, 2]));
+    assert.equal(consumable.take_indices(), undefined);
+    assert.deepEqual(consumable.take_data(), data);
+    assert.throws(() => consumable.take_data(), /already been taken/);
+
+    const freed = new api.ShardsCollection(64, data);
+    freed.free();
+    assert.throws(() => freed.take_data(), /already been taken/);
+
+    // Invalid u16 counts throw/reject with RangeError.
+    for (const invalidCount of [-1, 1.5, Number.NaN, 0x1_0000]) {
+      assert.throws(() => api.encode(invalidCount, new api.ShardsCollection(64, data)), RangeError);
+      assert.throws(() => api.decode(invalidCount, 5, new api.ShardsCollection(64, parityData, indices)), RangeError);
+      await assert.rejects(() => api.encodeAsync(invalidCount, new api.ShardsCollection(64, data)), RangeError);
+      await assert.rejects(
+        () => api.decodeAsync(3, invalidCount, new api.ShardsCollection(64, parityData, indices)),
+        RangeError,
+      );
+    }
+  }
+
+  // Caller signal.onabort handler is preserved on native completion and abort.
+  const sentinel = () => {};
+  const liveCtrl = new AbortController();
+  liveCtrl.signal.onabort = sentinel;
+  assert.deepEqual((await encodeAsync(5, new ShardsCollection(64, data), { signal: liveCtrl.signal })).take_data(), parityData);
+  assert.equal(liveCtrl.signal.onabort, sentinel);
+
+  const abortCtrl = new AbortController();
+  abortCtrl.signal.onabort = sentinel;
+  abortCtrl.abort();
+  await assert.rejects(
+    () => decodeAsync(3, 5, new ShardsCollection(64, parityData, indices), { signal: abortCtrl.signal }),
+    (err) => err?.name === "AbortError",
+  );
+  assert.equal(abortCtrl.signal.onabort, sentinel);
+
+  // Shared AbortSignal across all three sibling native addons simultaneously.
+  const sharedCtrl = new AbortController();
+  const [rsRes, edRes, bsRes] = await Promise.all([
+    encodeAsync(5, new ShardsCollection(64, data), { signal: sharedCtrl.signal }),
+    ed25519.verifyEd25519BatchAsync(new Uint8Array(0), { signal: sharedCtrl.signal }),
+    bandersnatch.batchVerifyTicketsAsync(6, new Uint8Array(16), new Uint8Array(0), 36, { signal: sharedCtrl.signal }),
+  ]);
+  assert.deepEqual(rsRes.take_data(), parityData);
+  assert.equal(edRes, true);
+  assert.equal(bsRes[0], 1);
+
+  // Non-blocking event loop on native async heavy JAM work-package encode (342+681 x 4104B).
+  const heavyData = new Uint8Array(342 * 4104);
+  for (let i = 0; i < heavyData.length; i += 64) {
+    heavyData[i] = i & 0xff;
+  }
+  let rsTicks = 0;
+  const rsInterval = setInterval(() => {
+    rsTicks++;
+  }, 1);
+  try {
+    const heavyRes = await encodeAsync(681, new ShardsCollection(4104, heavyData));
+    assert.equal(heavyRes.length, 681);
+    assert.equal(heavyRes.take_data().length, 681 * 4104);
+  } finally {
+    clearInterval(rsInterval);
+  }
+  assert.ok(rsTicks >= 1, `Expected event-loop ticks during Reed-Solomon encode, got ${rsTicks}`);
+
+  // Uninitialized module throws on sync and rejects on async, and concurrent init() is idempotent.
+  const uninitDir = await mkdtemp(join(tmpdir(), "typeberry-rs-uninit-"));
+  t.after(() => rm(uninitDir, { recursive: true, force: true }));
+  await cp(new URL("../dist/", import.meta.url), uninitDir, { recursive: true });
+  const uninit = await import(pathToFileURL(join(uninitDir, "index.js")));
+  assert.throws(() => uninit.reedSolomon.encode(5, new uninit.reedSolomon.ShardsCollection(64, data)), /not initialized/);
+  assert.throws(
+    () => uninit.reedSolomon.decode(3, 5, new uninit.reedSolomon.ShardsCollection(64, parityData, indices)),
+    /not initialized/,
+  );
+  await assert.rejects(
+    () => uninit.reedSolomon.encodeAsync(5, new uninit.reedSolomon.ShardsCollection(64, data)),
+    /not initialized/,
+  );
+  await assert.rejects(
+    () => uninit.reedSolomon.decodeAsync(3, 5, new uninit.reedSolomon.ShardsCollection(64, parityData, indices)),
+    /not initialized/,
+  );
+  const [initA, initB] = await Promise.all([
+    uninit.reedSolomon.default(),
+    uninit.reedSolomon.default(),
+  ]);
+  assert.equal(initA.isNativeBinding(), false);
+  assert.equal(initB.isNativeBinding(), false);
+  assert.equal(uninit.reedSolomon.isInitialized(), true);
 });

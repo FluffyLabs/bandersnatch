@@ -63,6 +63,34 @@ test("loads the native binding and verifies RFC 8032 and JAM vectors", async () 
   tampered[32] ^= 1;
   assert.deepEqual(new Uint8Array(native.verifyEd25519(tampered)), Uint8Array.of(0));
   assert.equal(native.verifyEd25519Batch(tampered), false);
+
+  // Single-record async path + ZIP-215 small-order acceptance & non-canonical s >= l rejection.
+  assert.deepEqual(new Uint8Array(await native.verifyEd25519Async(rfc8032, 2)), Uint8Array.of(1));
+  assert.equal(await native.verifyEd25519BatchAsync(rfc8032, 2), true);
+  assert.deepEqual(new Uint8Array(await native.verifyEd25519Async(tampered, 2)), Uint8Array.of(0));
+  assert.equal(await native.verifyEd25519BatchAsync(tampered, 2), false);
+
+  const zip215SmallOrder = new Uint8Array(32 + 64 + 1 + 4);
+  zip215SmallOrder[0] = 1; // A = identity point
+  zip215SmallOrder[32] = 1; // R = identity point, s = 0
+  zip215SmallOrder[96] = 4;
+  zip215SmallOrder.set(Buffer.from("test"), 97);
+  assert.deepEqual(new Uint8Array(await native.verifyEd25519Async(zip215SmallOrder, 2)), Uint8Array.of(1));
+  assert.equal(await native.verifyEd25519BatchAsync(zip215SmallOrder, 2), true);
+
+  const nonCanonicalS = new Uint8Array(zip215SmallOrder);
+  nonCanonicalS.set(Buffer.from("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010", "hex"), 64);
+  assert.deepEqual(new Uint8Array(await native.verifyEd25519Async(nonCanonicalS, 2)), Uint8Array.of(0));
+  assert.equal(await native.verifyEd25519BatchAsync(nonCanonicalS, 2), false);
+
+  // Mixed variable-length messages (0B, 1B, 45B, 255B) in a single batch.
+  const varRecs = [0, 1, 45, 255].map((len, i) => {
+    const msg = new Uint8Array(len).fill(i + 1);
+    return makeRecord(msg);
+  });
+  const varBatch = Buffer.concat(varRecs);
+  assert.deepEqual(new Uint8Array(await native.verifyEd25519Async(varBatch, 2)), Uint8Array.of(1, 1, 1, 1));
+  assert.equal(await native.verifyEd25519BatchAsync(varBatch, 2), true);
 });
 
 test("verifyEd25519Async and verifyEd25519BatchAsync match sync across valid, invalid, mixed, and truncated inputs", async () => {

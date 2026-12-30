@@ -1,0 +1,29 @@
+{
+  "name": "@typeberry/reed-solomon-native-darwin-arm64",
+  "version": "0.6.1",
+  "description": "Native Node.js bindings for Reed-Solomon erasure coding - darwin-arm64 platform",
+  "main": "./reed-solomon.darwin-arm64.node",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "author": "Fluffy Labs",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FluffyLabs/typeberry-native"
+  },
+  "engines": {
+    "node": "^22.14.0 || >=23.6.0"
+  },
+  "files": [
+    "reed-solomon.darwin-arm64.node"
+  ],
+  "scripts": {
+    "build": "true",
+    "lint": "true",
+    "test": "true"
+  }
+}

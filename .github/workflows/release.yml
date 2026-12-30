@@ -50,6 +50,11 @@ jobs:
             --format-version 1 \
             --locked \
             --no-deps >/dev/null
+          cargo metadata \
+            --manifest-path reed-solomon/Cargo.toml \
+            --format-version 1 \
+            --locked \
+            --no-deps >/dev/null
           node -e "JSON.parse(require('fs').readFileSync('package-lock.json'))"
 
       - name: Create GitHub App token

@@ -344,90 +344,17 @@ fn ring_vrf_error_results(count: usize, error: Error) -> Vec<Result<Vec<u8>, Err
 
 #[cfg(feature = "parallel")]
 pub(crate) mod pool {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use typeberry_native_pool::BoundedPoolCache;
+    #[cfg(test)]
+    pub(crate) use typeberry_native_pool::{MAX_CACHED_POOLS, PoolCache};
 
-    pub(crate) const MAX_CACHED_POOLS: usize = 4;
+    static CACHE: BoundedPoolCache = BoundedPoolCache::new("bandersnatch");
 
-    pub(crate) struct PoolCache {
-        entries: Vec<(usize, Arc<rayon::ThreadPool>)>,
-        max_entries: usize,
-    }
-
-    impl PoolCache {
-        pub(crate) fn new(max_entries: usize) -> Self {
-            Self {
-                entries: Vec::new(),
-                max_entries,
-            }
-        }
-
-        pub(crate) fn get_or_create(&mut self, threads: usize) -> Option<Arc<rayon::ThreadPool>> {
-            if let Some(pos) = self.entries.iter().position(|(size, _)| *size == threads) {
-                let entry = self.entries.remove(pos);
-                let pool = Arc::clone(&entry.1);
-                self.entries.insert(0, entry);
-                return Some(pool);
-            }
-
-            let built = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(move |idx| format!("bandersnatch-{threads}-{idx}"))
-                .build()
-                .ok()?;
-            let pool = Arc::new(built);
-            self.entries.insert(0, (threads, Arc::clone(&pool)));
-            if self.entries.len() > self.max_entries {
-                self.entries.pop();
-            }
-            Some(pool)
-        }
-
-        #[cfg(test)]
-        pub(crate) fn len(&self) -> usize {
-            self.entries.len()
-        }
-
-        #[cfg(test)]
-        pub(crate) fn sizes(&self) -> Vec<usize> {
-            self.entries.iter().map(|(size, _)| *size).collect()
-        }
-    }
-
-    static CACHED_POOLS: OnceLock<Mutex<PoolCache>> = OnceLock::new();
-
-    fn cache() -> &'static Mutex<PoolCache> {
-        CACHED_POOLS.get_or_init(|| Mutex::new(PoolCache::new(MAX_CACHED_POOLS)))
-    }
-
-    pub(crate) fn get_or_create_pool(threads: usize) -> Option<Arc<rayon::ThreadPool>> {
-        let mut pools = cache().lock().ok()?;
-        pools.get_or_create(threads)
-    }
-
-    /// Execute `f` on Rayon's shared global pool (`max_threads == None`), or inside
-    /// a cached bounded sub-pool when `max_threads` is `Some(cap)`.
-    ///
-    /// Capped calls determine `target` from `std::thread::available_parallelism()` and
-    /// run inside a dedicated sub-pool (including `target == 1`, so `ark-vrf/parallel`
-    /// inner tasks stay confined to the cap) without initializing or reading the global
-    /// Rayon pool on the normal path. If building the sub-pool fails, `f(false)` runs
-    /// outer loops sequentially on the caller thread (note: inner `ark-vrf/parallel`
-    /// calls may still fall back to Rayon's global pool on that rare error path).
     pub(crate) fn run_in_pool<R: Send>(
         max_threads: Option<usize>,
         f: impl FnOnce(bool) -> R + Send,
     ) -> R {
-        if let Some(cap) = max_threads {
-            let host_threads = std::thread::available_parallelism()
-                .map(usize::from)
-                .unwrap_or(1);
-            let target = cap.min(host_threads).max(1);
-            return match get_or_create_pool(target) {
-                Some(pool) => pool.install(|| f(true)),
-                None => f(false),
-            };
-        }
-        f(true)
+        CACHE.run_in_pool(max_threads, f)
     }
 }
 
@@ -964,10 +891,11 @@ pub mod ffi {
 
     /// Parallel, cancellable multi-validator batch ring VRF generation.
     ///
-    /// Runs on Rayon's shared global thread pool (or a cached bounded sub-pool
-    /// when `max_threads` is smaller than the global pool), enabling both
-    /// `prover_key` / intra-proof parallelism from `ark-vrf/parallel` and outer
-    /// parallelism across validators or `(validator, input)` pairs.
+    /// Runs on Rayon's shared global thread pool when `max_threads` is `None`,
+    /// or inside a cached bounded sub-pool clamped to `available_parallelism()`
+    /// when `max_threads` is `Some(_)`, enabling both `prover_key` / intra-proof
+    /// parallelism from `ark-vrf/parallel` and outer parallelism across validators
+    /// or `(validator, input)` pairs.
     ///
     /// Produces the exact same wire format as [`batch_generate_ring_vrf_for_validators`]:
     /// validator-major, then input-major records of `status || signature (784 bytes)`.
@@ -1220,11 +1148,11 @@ pub mod ffi {
 
     /// Parallel, cancellable batch ticket verification.
     ///
-    /// Runs inside Rayon's shared global thread pool (or a cached bounded
-    /// sub-pool when `max_threads` is smaller than the global pool). Tickets
-    /// are prepared in bounded windows using `BatchVerifier::prepare` in
-    /// parallel, accumulated sequentially, and finalized with `batch.verify()`
-    /// (parallel MSMs via `ark-vrf/parallel`).
+    /// Runs inside Rayon's shared global thread pool when `max_threads` is `None`,
+    /// or inside a cached bounded sub-pool clamped to `available_parallelism()`
+    /// when `max_threads` is `Some(_)`. Tickets are prepared in bounded windows
+    /// using `BatchVerifier::prepare` in parallel, accumulated sequentially, and
+    /// finalized with `batch.verify()` (parallel MSMs via `ark-vrf/parallel`).
     ///
     /// Preserves the exact wire format of [`batch_verify_tickets`]:
     /// `[RESULT_OK, entropy_0 (32B), ...]` on success and

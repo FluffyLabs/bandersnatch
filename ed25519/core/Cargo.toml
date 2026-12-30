@@ -6,10 +6,11 @@ edition = "2024"
 [dependencies]
 ed25519-consensus = "2.1.0"
 rayon = { version = "1.12", optional = true }
+typeberry-native-pool = { path = "../../common/pool", optional = true }
 
 [dev-dependencies]
 hex = "0.4.3"
 
 [features]
 default = []
-parallel = ["dep:rayon"]
+parallel = ["dep:rayon", "dep:typeberry-native-pool"]

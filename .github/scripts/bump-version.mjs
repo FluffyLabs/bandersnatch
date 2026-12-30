@@ -17,6 +17,10 @@ const packagePaths = [
   "ed25519/npm/darwin-arm64/package.json",
   "ed25519/npm/linux-arm64-gnu/package.json",
   "ed25519/npm/linux-x64-gnu/package.json",
+  "reed-solomon/package.json",
+  "reed-solomon/npm/darwin-arm64/package.json",
+  "reed-solomon/npm/linux-arm64-gnu/package.json",
+  "reed-solomon/npm/linux-x64-gnu/package.json",
   "native/package.json",
 ];
 const cargoManifestPaths = [
@@ -26,6 +30,9 @@ const cargoManifestPaths = [
   "ed25519/core/Cargo.toml",
   "ed25519/native-binding/Cargo.toml",
   "ed25519/wasm-binding/Cargo.toml",
+  "reed-solomon/core/Cargo.toml",
+  "reed-solomon/native-binding/Cargo.toml",
+  "reed-solomon/wasm-binding/Cargo.toml",
 ];
 const nativePackages = [
   "@typeberry/bandersnatch-native-darwin-arm64",
@@ -34,6 +41,9 @@ const nativePackages = [
   "@typeberry/ed25519-native-darwin-arm64",
   "@typeberry/ed25519-native-linux-arm64-gnu",
   "@typeberry/ed25519-native-linux-x64-gnu",
+  "@typeberry/reed-solomon-native-darwin-arm64",
+  "@typeberry/reed-solomon-native-linux-arm64-gnu",
+  "@typeberry/reed-solomon-native-linux-x64-gnu",
 ];
 
 const rootPackage = JSON.parse(await readFile("package.json", "utf8"));
@@ -99,6 +109,10 @@ const lockPackages = [
   "ed25519/npm/darwin-arm64",
   "ed25519/npm/linux-arm64-gnu",
   "ed25519/npm/linux-x64-gnu",
+  "reed-solomon",
+  "reed-solomon/npm/darwin-arm64",
+  "reed-solomon/npm/linux-arm64-gnu",
+  "reed-solomon/npm/linux-x64-gnu",
   "native",
 ];
 
@@ -144,6 +158,10 @@ const cargoLocks = [
   {
     path: "ed25519/Cargo.lock",
     packages: ["ed25519-core", "ed25519-native", "ed25519-wasm"],
+  },
+  {
+    path: "reed-solomon/Cargo.lock",
+    packages: ["reed-solomon-core", "reed-solomon-native", "reed-solomon-wasm"],
   },
 ];
 

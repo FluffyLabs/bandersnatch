@@ -28,7 +28,10 @@
     "@typeberry/bandersnatch-native-linux-x64-gnu": "0.6.1",
     "@typeberry/ed25519-native-darwin-arm64": "0.6.1",
     "@typeberry/ed25519-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/ed25519-native-linux-x64-gnu": "0.6.1"
+    "@typeberry/ed25519-native-linux-x64-gnu": "0.6.1",
+    "@typeberry/reed-solomon-native-darwin-arm64": "0.6.1",
+    "@typeberry/reed-solomon-native-linux-arm64-gnu": "0.6.1",
+    "@typeberry/reed-solomon-native-linux-x64-gnu": "0.6.1"
   },
   "scripts": {
     "lint": "true",

@@ -217,6 +217,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "rayon",
+ "typeberry-native-pool",
 ]
 
 [[package]]
@@ -862,6 +863,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "typeberry-native-pool"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]

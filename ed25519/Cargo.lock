@@ -131,6 +131,7 @@ dependencies = [
  "ed25519-consensus",
  "hex",
  "rayon",
+ "typeberry-native-pool",
 ]
 
 [[package]]
@@ -522,6 +523,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "typeberry-native-pool"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
