@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/bandersnatch",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Bandersnatch VRF library - auto-detects native bindings for Node.js with WASM fallback for browsers",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -35,9 +35,9 @@
     "node": "^22.14.0 || >=23.6.0"
   },
   "optionalDependencies": {
-    "@typeberry/bandersnatch-native-darwin-arm64": "0.6.1",
-    "@typeberry/bandersnatch-native-linux-arm64-gnu": "0.6.1",
-    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.6.1"
+    "@typeberry/bandersnatch-native-darwin-arm64": "0.7.0",
+    "@typeberry/bandersnatch-native-linux-arm64-gnu": "0.7.0",
+    "@typeberry/bandersnatch-native-linux-x64-gnu": "0.7.0"
   },
   "devDependencies": {
     "typescript": "7.0.2"

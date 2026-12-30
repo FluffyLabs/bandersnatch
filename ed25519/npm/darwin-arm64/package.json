@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/ed25519-native-darwin-arm64",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Native Node.js bindings for Ed25519 verification - darwin-arm64 platform",
   "main": "./ed25519.darwin-arm64.node",
   "os": [

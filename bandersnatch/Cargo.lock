@@ -211,7 +211,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bandersnatch-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "ark-vrf",
  "getrandom 0.2.17",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "bandersnatch-native"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "bandersnatch-core",
  "napi",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "bandersnatch-wasm"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "bandersnatch-core",
  "wasm-bindgen",

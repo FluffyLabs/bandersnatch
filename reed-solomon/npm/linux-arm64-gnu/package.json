@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/reed-solomon-native-linux-arm64-gnu",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Native Node.js bindings for Reed-Solomon erasure coding - linux-arm64-gnu platform",
   "main": "./reed-solomon.linux-arm64-gnu.node",
   "os": [

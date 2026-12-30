@@ -1,6 +1,6 @@
 {
   "name": "@typeberry/ed25519-native-linux-arm64-gnu",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Native Node.js bindings for Ed25519 verification - linux-arm64-gnu platform",
   "main": "./ed25519.linux-arm64-gnu.node",
   "os": [
