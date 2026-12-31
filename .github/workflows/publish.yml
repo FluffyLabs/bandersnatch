@@ -242,7 +242,7 @@ jobs:
           }
           EOF
 
-      - name: Publish platform packages
+      - name: Publish packages
         run: |
           publish_package() {
             local dir="$1"
@@ -251,8 +251,11 @@ jobs:
             echo "Publishing ${label} from ${dir}..."
             pushd "$dir" >/dev/null
 
-            publish_output=$(npm publish --access public --tag latest 2>&1)
-            status=$?
+            # Capture the exit status instead of letting `bash -e` abort the
+            # step on the first failed publish: the captured output is needed
+            # to distinguish an already-published version from a real error.
+            local status=0
+            publish_output=$(npm publish --access public --tag latest 2>&1) || status=$?
 
             if [ $status -ne 0 ]; then
               if echo "$publish_output" | grep -qiE "(previously published versions|already been published|cannot publish over existing version|epublishconflict)"; then
@@ -280,7 +283,4 @@ jobs:
           publish_package "reed-solomon/npm/darwin-arm64" "reed-solomon darwin-arm64 platform package"
           publish_package "reed-solomon/npm/linux-arm64-gnu" "reed-solomon linux-arm64-gnu platform package"
           publish_package "reed-solomon/npm/linux-x64-gnu" "reed-solomon linux-x64-gnu platform package"
-
-      - name: Publish main package
-        working-directory: ./dist/
-        run: npm publish --access public --tag latest
+          publish_package "dist" "main package"
