@@ -147,7 +147,7 @@ Publishing uses npm Trusted Publishing (OIDC) from `.github/workflows/publish.ym
 .github/scripts/setup-trusted-publishers.sh
 ```
 
-Without that step the first publish of a new package is rejected by the registry, even though existing packages publish fine.
+`npm trust` requires the package to already exist, so a brand-new package name must first be published once with an authenticated `npm publish` (from the built artifacts); the script then configures its trusted publisher. Without that step the first CI publish of a new package is rejected by the registry, even though existing packages publish fine.
 
 ## License
 
