@@ -15,6 +15,8 @@
 # The first `npm trust` call requires two-factor authentication. Approve it
 # in the browser and enable "skip two-factor authentication for the next
 # 5 minutes" so the remaining calls in this run do not each ask for a code.
+# Run this script in an interactive terminal: `npm trust` needs the
+# terminal for the 2FA challenge.
 # Re-running the script is safe: packages that already have a trusted
 # publisher are skipped.
 set -euo pipefail
@@ -48,20 +50,19 @@ for package in "${packages[@]}"; do
   fi
 
   echo "Configuring trusted publisher for ${package}..."
+  # Run `npm trust` attached to the terminal (not in command substitution)
+  # so the 2FA browser challenge can be completed. Detect an existing
+  # configuration afterwards via `npm trust list` instead of scraping
+  # the publish output.
   status=0
-  output=$(npm trust github "$package" --file "$workflow" --repo "$repo" --allow-publish --yes 2>&1) || status=$?
+  npm trust github "$package" --file "$workflow" --repo "$repo" --allow-publish --yes || status=$?
 
   if [ "$status" -eq 0 ]; then
-    echo "$output"
-  elif echo "$output" | grep -qiE "already exists|already configured"; then
+    :
+  elif npm trust list "$package" --json 2>/dev/null | grep -q "\"file\": \"$workflow\""; then
     echo "Trusted publisher for ${package} already exists, skipping."
-  elif echo "$output" | grep -qiE "EOTP|one-time password"; then
-    echo "Two-factor authentication required for ${package}. Approve the npm web prompt (and enable the 5-minute skip) and re-run the script." >&2
-    echo "$output" >&2
-    exit 1
   else
-    echo "Failed to configure trusted publisher for ${package}:" >&2
-    echo "$output" >&2
+    echo "Failed to configure trusted publisher for ${package} (exit code ${status}). If a 2FA challenge was shown, approve it in the browser (and enable the 5-minute skip) and re-run the script." >&2
     failed=1
   fi
 
