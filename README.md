@@ -139,6 +139,16 @@ npm run bench:native -w @typeberry/reed-solomon
 
 Full WASM and bundle builds (`npm run build --workspaces --if-present`, `npm run build`, `npm run test:bundle`) additionally require `wasm-pack` and the `wasm32-unknown-unknown` Rust target.
 
+## Release publishing
+
+Publishing uses npm Trusted Publishing (OIDC) from `.github/workflows/publish.yml` — no npm token is stored in CI. Before the first CI publish of a new package name, a maintainer must configure its trusted publisher once, locally and logged in to npm:
+
+```bash
+.github/scripts/setup-trusted-publishers.sh
+```
+
+`npm trust` requires the package to already exist, so a brand-new package name must first be published once with an authenticated `npm publish` (from the built artifacts); the script then configures its trusted publisher. Without that step the first CI publish of a new package is rejected by the registry, even though existing packages publish fine.
+
 ## License
 
 This project is licensed under MPL-2.0.
